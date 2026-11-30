@@ -49,6 +49,82 @@ var race_logs: Array = []
 var pit_logs: Array = []
 var manager_tire_rule_warning_logged: bool = false
 
+func serialize_state() -> Dictionary:
+	return {
+		"track": track,
+		"race_drivers": race_drivers,
+		"active_quali_drivers": active_quali_drivers,
+		"eliminated_drivers": eliminated_drivers,
+		"full_grid": full_grid,
+		"current_lap": current_lap,
+		"total_laps": total_laps,
+		"is_race_running": is_race_running,
+		"is_race_finished": is_race_finished,
+		"race_elapsed_time": race_elapsed_time,
+		"track_grip": track_grip,
+		"quali_total_elapsed_time": quali_total_elapsed_time,
+		"track_condition_time_accumulator": track_condition_time_accumulator,
+		"is_wet_race": is_wet_race,
+		"weather_state": weather_state,
+		"water_level": water_level,
+		"rain_intensity": rain_intensity,
+		"weather_forecast": weather_forecast,
+		"forecast_laps_left": forecast_laps_left,
+		"pending_weather_change": pending_weather_change,
+		"quali_phase": quali_phase,
+		"quali_time_elapsed": quali_time_elapsed,
+		"quali_durations": quali_durations,
+		"quali_checker_flag": quali_checker_flag,
+		"safety_car_status": safety_car_status,
+		"safety_car_laps_left": safety_car_laps_left,
+		"incident_sector": incident_sector,
+		"red_flag_active": red_flag_active,
+		"pending_red_flag_modal": pending_red_flag_modal,
+		"session_best_sectors": session_best_sectors,
+		"session_fastest_lap": session_fastest_lap,
+		"race_logs": race_logs,
+		"pit_logs": pit_logs,
+		"manager_tire_rule_warning_logged": manager_tire_rule_warning_logged
+	}
+
+func restore_state(state: Dictionary) -> void:
+	if state.is_empty():
+		return
+	track = state.get("track", {}).duplicate(true)
+	race_drivers = state.get("race_drivers", []).duplicate(true)
+	active_quali_drivers = state.get("active_quali_drivers", []).duplicate(true)
+	eliminated_drivers = state.get("eliminated_drivers", []).duplicate(true)
+	full_grid = state.get("full_grid", []).duplicate(true)
+	current_lap = int(state.get("current_lap", 0))
+	total_laps = int(state.get("total_laps", track.get("Voltas", 58)))
+	is_race_running = bool(state.get("is_race_running", false))
+	is_race_finished = bool(state.get("is_race_finished", false))
+	race_elapsed_time = float(state.get("race_elapsed_time", 0.0))
+	track_grip = float(state.get("track_grip", 0.0))
+	quali_total_elapsed_time = float(state.get("quali_total_elapsed_time", 0.0))
+	track_condition_time_accumulator = float(state.get("track_condition_time_accumulator", 0.0))
+	is_wet_race = bool(state.get("is_wet_race", false))
+	weather_state = str(state.get("weather_state", ""))
+	water_level = float(state.get("water_level", 0.0))
+	rain_intensity = float(state.get("rain_intensity", 0.0))
+	weather_forecast = str(state.get("weather_forecast", ""))
+	forecast_laps_left = int(state.get("forecast_laps_left", 0))
+	pending_weather_change = str(state.get("pending_weather_change", "NONE"))
+	quali_phase = str(state.get("quali_phase", "FINISHED"))
+	quali_time_elapsed = float(state.get("quali_time_elapsed", 0.0))
+	quali_durations = state.get("quali_durations", quali_durations).duplicate(true)
+	quali_checker_flag = bool(state.get("quali_checker_flag", false))
+	safety_car_status = str(state.get("safety_car_status", "NONE"))
+	safety_car_laps_left = int(state.get("safety_car_laps_left", 0))
+	incident_sector = int(state.get("incident_sector", 0))
+	red_flag_active = bool(state.get("red_flag_active", false))
+	pending_red_flag_modal = bool(state.get("pending_red_flag_modal", false))
+	session_best_sectors = state.get("session_best_sectors", {}).duplicate(true)
+	session_fastest_lap = state.get("session_fastest_lap", {}).duplicate(true)
+	race_logs = state.get("race_logs", []).duplicate(true)
+	pit_logs = state.get("pit_logs", []).duplicate(true)
+	manager_tire_rule_warning_logged = bool(state.get("manager_tire_rule_warning_logged", false))
+
 func is_quali_done() -> bool:
 	return quali_phase == "FINISHED"
 

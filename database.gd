@@ -7,6 +7,7 @@ var race_finished: bool = false
 var game_mode: String = "manager"
 var manager_difficulty: String = "normal"
 var active_engine: RaceEngine = null
+var active_engine_state: Dictionary = {}
 var has_completed_season: bool = false
 var constructors_points_history: Array = [] # Estrutura: [{"gp": 1, "points": {"McLaren": 25, "Ferrari": 18, ...}}]
 # Armazena os interesses/sondagens ativas das equipes sobre pilotos
@@ -989,17 +990,8 @@ func run_season_batch_simulation(seasons_count: int) -> void:
 		# 1. Simula todos os GPs da temporada atual até o fim do calendário
 		while current_gp <= tracks.size():
 			simulate_current_gp_fast()
-			
-		# 2. Processa os fechamentos financeiros e contratos de fim de ano
-		var standings_array: Array = teams if "teams" in self else []
-		process_end_of_season_finances(standings_array)
-		
-		# 3. Se ainda restam temporadas a serem simuladas no lote, reseta o ano para a corrida 1
-		if remaining_seasons_to_simulate > 0:
-			current_gp = 1
-			current_year += 1
-			race_finished = false
-			print("⏩ Avançando para a temporada %d da simulação em lote..." % current_year)
+			if current_gp <= 0:
+				break
 	
 	# Finalizou o lote inteiro de temporadas
 	is_batch_simulating = false
@@ -1022,7 +1014,7 @@ func _show_batch_simulation_completed() -> void:
 # =============================================================
 # SIMULAÇÃO RÁPIDA DE UM ÚNICO GP (CÓDIGO ORIGINAL MANTIDO)
 # =============================================================
-func simulate_current_gp_fast() -> void:
+func simulate_current_gp_fast(end_season_if_final: bool = true) -> void:
 	ensure_full_grid()
 	if current_gp > tracks.size():
 		return
@@ -1036,6 +1028,11 @@ func simulate_current_gp_fast() -> void:
 	
 	if engine.has_method("skip_to_end_of_quali_session"):
 		engine.skip_to_end_of_quali_session()
+
+	for driver in engine.race_drivers:
+		if bool(driver.get("manager_controlled", false)):
+			driver["pre_race_strategy_confirmed"] = true
+			driver["red_flag_strategy_confirmed"] = true
 	
 	var grid_positions: Dictionary = {}
 	if engine.get("race_drivers") != null and engine.race_drivers is Array:
@@ -1050,6 +1047,15 @@ func simulate_current_gp_fast() -> void:
 	while not _is_engine_done(engine) and safety_counter < max_iterations:
 		if engine.has_method("process_lap"):
 			var lap_result: Dictionary = engine.process_lap()
+			if lap_result.get("awaiting_manager_pit", false):
+				for driver in engine.race_drivers:
+					if bool(driver.get("manager_controlled", false)) and str(driver.get("Status", "")) == "Na Pista":
+						var compound := str(driver.get("tire_compound", "Medium"))
+						if engine._get_ideal_compound_for_water(engine.water_level) not in ["Wet", "Inter"]:
+							compound = engine._select_next_dry_compound(driver, engine.total_laps - engine.current_lap)
+						driver["pit_requested"] = true
+						driver["pit_requested_tire"] = compound
+						driver["planned_pit_tire"] = compound
 			if lap_result.get("red_flag", false):
 				for driver in engine.race_drivers:
 					if bool(driver.get("manager_controlled", false)) and str(driver.get("Status", "")) == "Na Pista":
@@ -1073,9 +1079,16 @@ func simulate_current_gp_fast() -> void:
 		process_post_race_morale_and_respect(results)
 		process_ai_team_upgrades()
 		process_mid_season_renewals()
-		
-	current_gp += 1
-	race_finished = false
+
+	if current_gp >= tracks.size():
+		if end_season_if_final:
+			end_season_and_advance_year()
+		else:
+			current_gp = tracks.size() + 1
+			race_finished = false
+	else:
+		current_gp += 1
+		race_finished = false
 
 func record_gp_constructors_snapshot() -> void:
 	var snapshot: Dictionary = {}
@@ -1829,6 +1842,9 @@ func save_game_slot(slot_index: int, custom_name: String = "", mode: String = ""
 		"team_upgrade_reserves": team_upgrade_reserves,
 		"current_session": current_session,
 		"race_finished": race_finished,
+		"active_engine_state": active_engine_state if active_engine == null else (
+			active_engine.serialize_state() if active_engine.has_method("serialize_state") else {}
+		),
 		"current_save_playtime_seconds": current_save_playtime_seconds,
 		"driver_market_interests": driver_market_interests,
 		"constructors_points_history": constructors_points_history,
@@ -1940,6 +1956,7 @@ func load_game_slot(slot_index: int, mode: String = "") -> bool:
 			team_upgrade_reserves = data.get("team_upgrade_reserves", {})
 			current_session = str(data.get("current_session", "preseason"))
 			race_finished = bool(data.get("race_finished", false))
+			active_engine_state = data.get("active_engine_state", {}).duplicate(true) if data.get("active_engine_state", {}) is Dictionary else {}
 			driver_market_interests = data.get("driver_market_interests", driver_market_interests)
 			constructors_points_history = data.get("constructors_points_history", constructors_points_history)
 			transfer_history = data.get("transfer_history", transfer_history)
@@ -1990,6 +2007,7 @@ func reset_database(mode: String = "") -> void:
 	current_session = "preseason"
 	race_finished = false
 	active_engine = null
+	active_engine_state = {}
 	user_team = {}
 	selected_manager_team = {}
 	is_custom_team = false
@@ -2111,7 +2129,7 @@ func run_automated_test_season_and_export_telemetry(file_name: String = "telemet
 		
 		var remaining_gps = tracks.size() - current_gp + 1
 		for g in range(remaining_gps):
-			simulate_current_gp_fast()
+			simulate_current_gp_fast(false)
 			
 		var sorted_drivers = drivers.duplicate()
 		sorted_drivers.sort_custom(func(a, b): return int(a.get("Pontos", 0)) > int(b.get("Pontos", 0)))

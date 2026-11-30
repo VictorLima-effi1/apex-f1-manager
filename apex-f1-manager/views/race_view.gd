@@ -34,59 +34,23 @@ var race_lap_elapsed: float = 0.0
 var race_lap_duration: float = 0.0
 var ui_refresh_elapsed: float = 0.0
 var race_finish_handled: bool = false
-var _dbg_process_logged: bool = false
-
-func _agent_dbg(hypothesis_id: String, location: String, message: String, data: Dictionary) -> void:
-	# #region agent log
-	var path := "C:/Users/Limad/Desktop/Apex/apex-f1-manager/debug-2b010b.log"
-	var fa := FileAccess.open(path, FileAccess.READ_WRITE)
-	if fa == null:
-		fa = FileAccess.open(path, FileAccess.WRITE)
-	else:
-		fa.seek_end()
-	if fa == null:
-		return
-	var payload := {
-		"sessionId": "2b010b",
-		"timestamp": int(Time.get_unix_time_from_system() * 1000.0),
-		"location": location,
-		"message": message,
-		"data": data,
-		"hypothesisId": hypothesis_id,
-		"runId": "post-fix"
-	}
-	fa.store_line(JSON.stringify(payload))
-	fa.close()
-	# #endregion
 
 func _ready() -> void:
 	Database.process_due_user_team_upgrades()
-	# #region agent log
-	_agent_dbg("A", "race_view.gd:_ready", "Race view ready start", {
-		"active_engine_null": Database.active_engine == null,
-		"drivers_count": Database.drivers.size() if Database.drivers != null else -1,
-		"size_flags_h": size_flags_horizontal,
-		"size_flags_v": size_flags_vertical,
-		"control_size": {"x": size.x, "y": size.y}
-	})
-	# #endregion
 	if Database.active_engine == null:
 		var engine_path := "res://race_engine.gd"
 		if not ResourceLoader.exists(engine_path):
 			engine_path = "res://views/race_engine.gd"
 		var race_engine_script = load(engine_path)
-		# #region agent log
-		_agent_dbg("A", "race_view.gd:_ready", "Tried load race engine", {
-			"path": engine_path,
-			"script_null": race_engine_script == null,
-			"root_exists": ResourceLoader.exists("res://race_engine.gd")
-		})
-		# #endregion
 		if race_engine_script != null:
 			engine = race_engine_script.new()
 			Database.active_engine = engine
 	else:
 		engine = Database.active_engine
+	if engine != null and Database.active_engine_state is Dictionary and not Database.active_engine_state.is_empty():
+		engine.restore_state(Database.active_engine_state)
+		Database.active_engine = engine
+		Database.active_engine_state = {}
 
 	var current_gp_idx = clamp(Database.current_gp - 1, 0, Database.tracks.size() - 1)
 	var track_info = Database.tracks[current_gp_idx]
@@ -96,14 +60,6 @@ func _ready() -> void:
 			engine.setup_race(track_info)
 	if engine != null and engine.is_quali_done() and race_lap_duration <= 0.0:
 		race_lap_duration = engine._get_base_track_lap_time()
-
-	# #region agent log
-	_agent_dbg("B", "race_view.gd:_ready", "After setup_race", {
-		"engine_null": engine == null,
-		"quali_count": engine.active_quali_drivers.size() if engine != null else -1,
-		"race_count": engine.race_drivers.size() if engine != null else -1
-	})
-	# #endregion
 
 	build_ui()
 
@@ -278,15 +234,6 @@ func build_ui() -> void:
 	main_hbox.add_child(right_panel)
 	main_vbox.add_child(main_hbox)
 
-	# #region agent log
-	_agent_dbg("D", "race_view.gd:build_ui", "UI built", {
-		"self_size": {"x": size.x, "y": size.y},
-		"child_count": get_child_count(),
-		"grid_valid": is_instance_valid(race_grid_node),
-		"size_flags_h": size_flags_horizontal,
-		"size_flags_v": size_flags_vertical
-	})
-	# #endregion
 	
 	_update_ui()
 
@@ -765,21 +712,10 @@ func _show_red_flag_modal() -> void:
 	pass
 
 func _update_ui() -> void:
-	# #region agent log
-	_agent_dbg("C", "race_view.gd:_update_ui", "Update UI entry", {
-		"engine_null": engine == null,
-		"grid_valid": is_instance_valid(race_grid_node),
-		"weather_valid": is_instance_valid(weather_lbl),
-		"log_valid": is_instance_valid(log_text_node)
-	})
-	# #endregion
 	if engine == null:
 		if Database.active_engine != null:
 			engine = Database.active_engine
 		else:
-			# #region agent log
-			_agent_dbg("A", "race_view.gd:_update_ui", "Early return engine null", {})
-			# #endregion
 			return
 
 	var current_gp_idx = clamp(Database.current_gp - 1, 0, Database.tracks.size() - 1)
@@ -804,18 +740,8 @@ func _update_ui() -> void:
 				flag_color = Color("#ef4444")
 
 	var weather_state = "☀️ Ensolarado"
-	# #region agent log
-	_agent_dbg("C", "race_view.gd:_update_ui", "Before engine.has weather_state", {
-		"engine_class": engine.get_class() if engine != null else "null"
-	})
-	# #endregion
 	if engine != null and "weather_state" in engine:
 		weather_state = str(engine.weather_state)
-	# #region agent log
-	_agent_dbg("C", "race_view.gd:_update_ui", "After engine.has weather_state", {
-		"weather_state": weather_state
-	})
-	# #endregion
 	weather_lbl.text = weather_state
 	weather_lbl.add_theme_color_override("font_color", flag_color if flag_text != "NENHUMA (Normal)" else Color("#38bdf8"))
 	if is_instance_valid(water_bar):
@@ -831,22 +757,10 @@ func _update_ui() -> void:
 		race_grid_node.columns = 9
 		_update_session_clock()
 		_render_quali_grid()
-		# #region agent log
-		_agent_dbg("B", "race_view.gd:_update_ui", "Rendered quali grid", {
-			"grid_children": race_grid_node.get_child_count() if is_instance_valid(race_grid_node) else -1,
-			"quali_count": engine.active_quali_drivers.size()
-		})
-		# #endregion
 	else:
 		race_grid_node.columns = 9
 		_update_session_clock()
 		_render_race_grid()
-		# #region agent log
-		_agent_dbg("B", "race_view.gd:_update_ui", "Rendered race grid", {
-			"grid_children": race_grid_node.get_child_count() if is_instance_valid(race_grid_node) else -1,
-			"race_count": engine.race_drivers.size()
-		})
-		# #endregion
 		
 	log_text_node.clear()
 	if "race_logs" in engine:
@@ -1179,16 +1093,6 @@ func _change_to_main_menu_scene() -> void:
 		push_error("Não foi possível voltar ao menu principal. Erro: %d" % scene_error)
 
 func _process(delta: float) -> void:
-	if not _dbg_process_logged:
-		_dbg_process_logged = true
-		# #region agent log
-		_agent_dbg("D", "race_view.gd:_process", "First process layout", {
-			"control_size": {"x": size.x, "y": size.y},
-			"grid_size": {"x": race_grid_node.size.x, "y": race_grid_node.size.y} if is_instance_valid(race_grid_node) else {"x": -1, "y": -1},
-			"grid_children": race_grid_node.get_child_count() if is_instance_valid(race_grid_node) else -1,
-			"visible": visible
-		})
-		# #endregion
 	if engine == null:
 		return
 	if not simulation_running:
