@@ -37,6 +37,7 @@ func _translate_race_status(status: String) -> String:
 		"Volta de Saída": return Database.tr_text("RACE_STATUS_EXIT_LAP")
 		"Abandonou (Acidente)": return Database.tr_text("RACE_STATUS_RETIRED_ACCIDENT")
 		"Abandonou (Quebra)": return Database.tr_text("RACE_STATUS_RETIRED_MECHANICAL")
+		"Desclassificado": return Database.tr_text("RACE_STATUS_DISQUALIFIED")
 	return status
 
 func _translate_quali_status(status: String) -> String:
@@ -1277,6 +1278,8 @@ func _finish_race_and_advance() -> void:
 	if engine != null:
 		var standings = engine.race_drivers.duplicate(true)
 		Database.record_completed_race(standings)
+		if Database.bankruptcy_alert_emitted:
+			return
 		Database.process_post_race_morale_and_respect(standings)
 		Database.process_ai_team_upgrades()
 		Database.process_mid_season_renewals()

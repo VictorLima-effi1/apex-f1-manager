@@ -547,6 +547,8 @@ func _initialize_driver_race_strategy(driver: Dictionary, start_pos: int) -> voi
 
 func process_lap() -> Dictionary:
 	if current_lap >= total_laps:
+		race_logs.append_array(_disqualify_finishers_without_pit_stops())
+		_sort_race_drivers()
 		is_race_finished = true
 		is_race_running = false
 		return {"finished": true}
@@ -850,14 +852,9 @@ func process_lap() -> Dictionary:
 					driver["red_flag_tire_compound"] = str(driver.get("tire_compound", "Medium"))
 			lap_events.append(_tr("RACE_EVENT_RED") % incident_sector)
 
-	race_drivers.sort_custom(func(a, b):
-		var a_active = a["Status"] == "Na Pista"
-		var b_active = b["Status"] == "Na Pista"
-		if a_active and not b_active: return true
-		if not a_active and b_active: return false
-		if a_active and b_active: return a["TempoTotal"] < b["TempoTotal"]
-		return int(a.get("retired_lap", 0)) > int(b.get("retired_lap", 0))
-	)
+	if current_lap >= total_laps:
+		lap_events.append_array(_disqualify_finishers_without_pit_stops())
+	_sort_race_drivers()
 
 	if safety_car_status == "SC":
 		var active_order: Array = []
@@ -910,6 +907,34 @@ func process_lap() -> Dictionary:
 		"standings": race_drivers,
 		"red_flag": pending_red_flag_modal
 	}
+
+func _disqualify_finishers_without_pit_stops() -> Array:
+	var disqualification_events: Array = []
+	for driver in race_drivers:
+		if str(driver.get("Status", "")) != "Na Pista" or int(driver.get("pit_stops", 0)) > 0:
+			continue
+		driver["Status"] = "Desclassificado"
+		driver["dnf"] = true
+		driver["abandonou"] = true
+		driver["disqualified"] = true
+		driver["retired_lap"] = 0
+		disqualification_events.append(_tr("RACE_LOG_DQ_NO_PIT") % str(driver.get("Nome", "")))
+	return disqualification_events
+
+func _sort_race_drivers() -> void:
+	race_drivers.sort_custom(func(a, b):
+		var a_active := str(a.get("Status", "")) == "Na Pista"
+		var b_active := str(b.get("Status", "")) == "Na Pista"
+		if a_active != b_active:
+			return a_active
+		var a_disqualified := bool(a.get("disqualified", false))
+		var b_disqualified := bool(b.get("disqualified", false))
+		if a_disqualified != b_disqualified:
+			return not a_disqualified
+		if a_active:
+			return float(a.get("TempoTotal", 0.0)) < float(b.get("TempoTotal", 0.0))
+		return int(a.get("retired_lap", 0)) > int(b.get("retired_lap", 0))
+	)
 
 var quali_weather_timer: float = 0.0
 

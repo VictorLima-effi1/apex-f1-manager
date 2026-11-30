@@ -8,11 +8,17 @@ var game_mode: String = "manager"
 var manager_difficulty: String = "normal"
 var active_engine: RaceEngine = null
 var active_engine_state: Dictionary = {}
+var consecutive_debt_races: int = 0
+var capital_warning_last_year: int = -1
+var capital_warning_last_gp: int = -1
+var bankruptcy_alert_emitted: bool = false
 var has_completed_season: bool = false
 var constructors_points_history: Array = [] # Estrutura: [{"gp": 1, "points": {"McLaren": 25, "Ferrari": 18, ...}}]
 # Armazena os interesses/sondagens ativas das equipes sobre pilotos
 var driver_market_interests: Array = []
 signal language_changed
+signal manager_capital_injection_suggested(team_name: String, cash_millions: float)
+signal manager_bankruptcy_declared(team_name: String, cash_millions: float)
 var current_language: String = "pt"
 var available_sponsors: Array = []
 var current_session: String = "preseason"
@@ -217,6 +223,7 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	total_playtime_seconds += delta
+	check_manager_bankruptcy()
 	if has_active_save:
 		current_save_playtime_seconds += delta
 	_playtime_save_elapsed += delta
@@ -745,7 +752,7 @@ func _check_is_dnf(res: Dictionary) -> bool:
 	var dnf_keywords = [
 		"abandonou", "dnf", "retired", "out", "quebra", "batida", 
 		"colisao", "colisão", "acidente", "motor", "cambio", "câmbio", 
-		"freio", "suspensao", "suspensão", "rodou", "dano"
+		"freio", "suspensao", "suspensão", "rodou", "dano", "desclassific", "disqualif"
 	]
 
 	for kw in dnf_keywords:
@@ -913,6 +920,41 @@ func record_completed_race(results: Array, track_name: String = "") -> void:
 		"podium_teams": podium_teams.duplicate()
 	})
 	race_finished = true
+	_update_manager_debt_race_streak()
+
+func _update_manager_debt_race_streak() -> void:
+	if game_mode != "manager" or user_team.is_empty():
+		consecutive_debt_races = 0
+		return
+
+	var cash := float(user_team.get("orcamento", user_team.get("budget", 0.0)))
+	if cash <= -50.0:
+		check_manager_bankruptcy()
+		return
+	if cash <= -15.0:
+		consecutive_debt_races += 1
+	else:
+		consecutive_debt_races = 0
+
+	if consecutive_debt_races > 3 and can_inject_team_capital() \
+	and (capital_warning_last_year != current_year or capital_warning_last_gp != current_gp):
+		capital_warning_last_year = current_year
+		capital_warning_last_gp = current_gp
+		manager_capital_injection_suggested.emit(
+			str(user_team.get("nome", user_team.get("Nome", "Equipe"))),
+			cash
+		)
+
+func check_manager_bankruptcy(force_emit: bool = false) -> void:
+	if (bankruptcy_alert_emitted and not force_emit) or game_mode != "manager" or user_team.is_empty():
+		return
+	var cash := float(user_team.get("orcamento", user_team.get("budget", 0.0)))
+	if cash <= -50.0:
+		bankruptcy_alert_emitted = true
+		manager_bankruptcy_declared.emit(
+			str(user_team.get("nome", user_team.get("Nome", "Equipe"))),
+			cash
+		)
 
 func _process_race_sponsor_payments(results: Array) -> void:
 	if game_mode != "manager" or user_team.is_empty():
@@ -1842,6 +1884,9 @@ func save_game_slot(slot_index: int, custom_name: String = "", mode: String = ""
 		"team_upgrade_reserves": team_upgrade_reserves,
 		"current_session": current_session,
 		"race_finished": race_finished,
+		"consecutive_debt_races": consecutive_debt_races,
+		"capital_warning_last_year": capital_warning_last_year,
+		"capital_warning_last_gp": capital_warning_last_gp,
 		"active_engine_state": active_engine_state if active_engine == null else (
 			active_engine.serialize_state() if active_engine.has_method("serialize_state") else {}
 		),
@@ -1956,6 +2001,10 @@ func load_game_slot(slot_index: int, mode: String = "") -> bool:
 			team_upgrade_reserves = data.get("team_upgrade_reserves", {})
 			current_session = str(data.get("current_session", "preseason"))
 			race_finished = bool(data.get("race_finished", false))
+			consecutive_debt_races = maxi(0, int(data.get("consecutive_debt_races", 0)))
+			capital_warning_last_year = int(data.get("capital_warning_last_year", -1))
+			capital_warning_last_gp = int(data.get("capital_warning_last_gp", -1))
+			bankruptcy_alert_emitted = false
 			active_engine_state = data.get("active_engine_state", {}).duplicate(true) if data.get("active_engine_state", {}) is Dictionary else {}
 			driver_market_interests = data.get("driver_market_interests", driver_market_interests)
 			constructors_points_history = data.get("constructors_points_history", constructors_points_history)
@@ -2008,6 +2057,10 @@ func reset_database(mode: String = "") -> void:
 	race_finished = false
 	active_engine = null
 	active_engine_state = {}
+	consecutive_debt_races = 0
+	capital_warning_last_year = -1
+	capital_warning_last_gp = -1
+	bankruptcy_alert_emitted = false
 	user_team = {}
 	selected_manager_team = {}
 	is_custom_team = false
@@ -2346,11 +2399,8 @@ func schedule_user_team_upgrade(attribute: String, amount: float, delivery_races
 	if free_slot < 0:
 		return false
 
-	var balance := float(user_team.get("orcamento", 0.0))
 	var upgrade_cost := get_player_rd_cost()
 	var cost_m := upgrade_cost / 1_000_000.0
-	if balance < cost_m:
-		return false
 	var player_team_name := str(user_team.get("nome", user_team.get("Nome", ""))).strip_edges()
 	if player_team_name.is_empty():
 		return false
@@ -2367,7 +2417,7 @@ func schedule_user_team_upgrade(attribute: String, amount: float, delivery_races
 	var ready_gp := ((ready_absolute_gp - 1) % tracks_per_season) + 1
 	var year_offset := current_year * tracks_per_season + current_gp
 
-	user_team["orcamento"] = balance - cost_m
+	user_team["orcamento"] = float(user_team.get("orcamento", 0.0)) - cost_m
 	var team_name := str(user_team.get("nome", user_team.get("Nome", ""))).strip_edges()
 	if not team_name.is_empty():
 		record_team_season_expense(team_name, upgrade_cost)
@@ -2387,6 +2437,14 @@ func schedule_user_team_upgrade(attribute: String, amount: float, delivery_races
 	user_team["rd_slots"] = slots
 	add_news_event("🛠️ Desenvolvimento iniciado: %s para sua equipe. Conclusão na etapa %d de %d." % [attribute, ready_gp, ready_year])
 	return true
+
+func calculate_sponsor_termination_cost(sponsor: Dictionary) -> float:
+	var cancellation_fee := maxf(0.0, float(sponsor.get("multa_rescisao", 0.0)))
+	var signing_advance := maxf(
+		0.0,
+		float(sponsor.get("valor_adiantado", sponsor.get("valor_temporada", 0.0)))
+	)
+	return cancellation_fee + signing_advance
 
 func process_due_user_team_upgrades() -> void:
 	if game_mode != "manager" or user_team.is_empty():
@@ -2452,6 +2510,9 @@ func inject_team_capital(amount_millions: float) -> bool:
 		return false
 	user_team["orcamento"] = float(user_team.get("orcamento", 0.0)) + amount_millions
 	user_team["injecao_capital_ano"] = current_year
+	consecutive_debt_races = 0 if float(user_team["orcamento"]) > -15.0 else consecutive_debt_races
+	capital_warning_last_year = -1
+	capital_warning_last_gp = -1
 	add_news_event("💰 Injeção de capital de $%.1fM realizada na equipe." % amount_millions)
 	return true
 

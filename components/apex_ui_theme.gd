@@ -2,6 +2,21 @@ extends Node
 
 var game_theme: Theme
 
+const FINANCIAL_WARNING_COLOR := Color("#f59e0b")
+const BANKRUPTCY_ALERT_COLOR := Color("#ef4444")
+
+func create_financial_alert_style(accent_color: Color) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color("#121417")
+	style.border_color = accent_color
+	style.border_width_left = 4
+	style.border_width_top = 1
+	style.border_width_right = 1
+	style.border_width_bottom = 1
+	style.set_corner_radius_all(4)
+	style.set_content_margin_all(14)
+	return style
+
 func _ready() -> void:
 	game_theme = _build_game_theme()
 	get_tree().root.theme = game_theme

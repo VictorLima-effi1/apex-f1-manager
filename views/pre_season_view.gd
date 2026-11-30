@@ -35,6 +35,8 @@ var team_testing_upgrades: Dictionary = {}
 
 # Patrocinadores
 var selected_sponsors: Array = [] # Lista de até 3 patrocinadores
+var offseason_sponsor_cancellation_costs: float = 0.0
+var offseason_sponsor_advance_income: float = 0.0
 
 # Seleções da Escuderia
 var selected_drivers: Array = []
@@ -564,7 +566,7 @@ func _confirm_existing_team_selection() -> void:
 	engine_data["potencia"] = float(team.get("Motor", engine_data.get("potencia", 85.0)))
 	engine_data["confiabilidade"] = float(team.get("Confiabilidade", engine_data.get("confiabilidade", 85.0)))
 	engine_data["nome"] = engine_name if not engine_name.is_empty() else "Motor atual"
-	engine_data["preco"] = 0.0
+	engine_data["preco"] = Database.get_player_manufacturing_cost(float(engine_data.get("preco", 0.0)))
 	selected_engine = engine_data
 
 	var chassis_name := str(team.get("chassi", "Próprio"))
@@ -1028,7 +1030,9 @@ func _recalculate_budget() -> void:
 	for sp in selected_sponsors:
 		sponsor_bonus += sp.get("valor_temporada", 0.0)
 		
-	var total_initial_funds = base_starting_budget + (0.0 if is_manager_offseason else sponsor_bonus)
+	var total_initial_funds = base_starting_budget \
+		+ (offseason_sponsor_advance_income if is_manager_offseason else sponsor_bonus)
+	total_initial_funds -= offseason_sponsor_cancellation_costs
 	
 	# 2. Subtrai os custos de contratação (Pilotos, Motor e Chassi)
 	var drivers_cost = 0.0
@@ -1053,6 +1057,9 @@ func _calculate_chassis_manufacturing_cost(aero: float, reliability: float) -> f
 	var aero_cost := maxf(0.0, (aero - 75.0) * 0.85)
 	var reliability_cost := maxf(0.0, (reliability - 75.0) * 0.30)
 	return Database.get_player_manufacturing_cost(10.0 + aero_cost + reliability_cost)
+
+func _calculate_chassis_weight(aero: float, reliability: float) -> float:
+	return maxf(768.0, 788.0 - ((aero - 75.0) * 0.1) - ((reliability - 75.0) * 0.9))
 
 ## Atualiza os textos de orçamento e a mensagem dos patrocinadores contratados
 func atualizar_interface_criacao() -> void:
@@ -2161,10 +2168,7 @@ func _open_custom_chassis_builder_modal() -> void:
 		l_rel.add_theme_color_override("font_color", Color("#34d399") if rel_val >= 88 else Color("#cbd5e1"))
 		
 		# Cálculo do Peso
-		var base_weight = 768.0
-		var weight_from_aero = (aero_val - 75.0) * 0.1
-		var weight_from_rel = (rel_val - 75.0) * 0.9
-		var calculated_weight = maxf(768.0, base_weight + weight_from_aero + weight_from_rel)
+		var calculated_weight := _calculate_chassis_weight(aero_val, rel_val)
 		
 		l_weight.text = Database.tr_text("TEAM_CHASSIS_WEIGHT") % calculated_weight
 		l_weight.add_theme_color_override("font_color", Color("#38bdf8") if calculated_weight <= 778.0 else Color("#fbbf24"))
@@ -2212,7 +2216,7 @@ func _open_custom_chassis_builder_modal() -> void:
 		var final_aero = int(slider_aero.value)
 		var final_rel = int(slider_rel.value)
 		
-		var calculated_weight = maxf(768.0, 768.0 + ((final_aero - 75.0) * 0.1) + ((final_rel - 75.0) * 0.9))
+		var calculated_weight := _calculate_chassis_weight(final_aero, final_rel)
 		var final_cost := _calculate_chassis_manufacturing_cost(final_aero, final_rel)
 		
 		selected_chassis = {
@@ -3251,9 +3255,13 @@ func _open_sponsor_negotiation_dialog(sponsor: Dictionary, parent_modal: Window)
 			
 			# Extrai o valor adiantado diretamente do dicionário do patrocinador
 			var valor_adiantado: float = float(sp_copy.get("valor_temporada", 0.0))
+			sp_copy["valor_adiantado"] = valor_adiantado
 			
 			# Registra o ganho no histórico financeiro da equipe no banco de dados
 			Database.register_financial_transaction("patrocinios_acumulados", valor_adiantado)
+			if is_manager_offseason:
+				offseason_sponsor_advance_income += valor_adiantado
+				_recalculate_budget()
 			
 			print("✅ Patrocínio %s assinado por %d temporada(s)! Adiantamento: $%.1fM" % [sp_copy["nome"], chosen_years, valor_adiantado])
 			
@@ -3280,6 +3288,10 @@ func _cancel_sponsor_contract(sponsor: Dictionary, parent_modal: Window) -> void
 	for i in range(selected_sponsors.size()):
 		var active_sp = selected_sponsors[i]
 		if active_sp is Dictionary and active_sp.get("id") == sponsor.get("id"):
+			if is_manager_offseason:
+				var termination_cost := Database.calculate_sponsor_termination_cost(active_sp)
+				offseason_sponsor_cancellation_costs += termination_cost
+				Database.register_financial_transaction("multas_patrocinio", termination_cost)
 			selected_sponsors.remove_at(i)
 			print("🗑️ Patrocínio %s removido da seleção de pré-temporada." % sponsor.get("nome", "Patrocinador"))
 			break

@@ -374,13 +374,9 @@ func _build_rd_panel() -> PanelContainer:
 			has_available_slot = true
 			break
 			
-	var available_cash := float(Database.user_team.get("orcamento", 0.0))
-	var player_rd_cost := Database.get_player_rd_cost()
-	btn_select.disabled = not has_available_slot or available_cash < player_rd_cost / 1_000_000.0
+	btn_select.disabled = not has_available_slot
 	if not has_available_slot:
 		btn_select.tooltip_text = Database.tr_text("TEAM_TAB_RD_FULL")
-	elif available_cash < player_rd_cost / 1_000_000.0:
-		btn_select.tooltip_text = Database.tr_text("TEAM_TAB_RD_NO_CASH")
 		
 	btn_select.pressed.connect(_on_select_upgrade_pressed)
 	vbox.add_child(btn_select)
@@ -566,12 +562,10 @@ func _cancel_sponsor(index: int) -> void:
 	if index >= 0 and index < sponsors.size():
 		var sp: Dictionary = sponsors[index] if sponsors[index] is Dictionary else {}
 		if not sp.is_empty():
-			# 1. Calcula a multa rescisória configurada no patrocinador
-			var penalty: float = float(sp.get("multa_rescisao", 0.0))
+			var penalty := Database.calculate_sponsor_termination_cost(sp)
 			var current_cash: float = float(Database.user_team.get("orcamento", 0.0))
 			
-			# 2. Desconta a multa do orçamento do time (impedindo de ficar abaixo de 0)
-			Database.user_team["orcamento"] = maxf(0.0, current_cash - penalty)
+			Database.user_team["orcamento"] = current_cash - penalty
 			
 			# 3. Limpa o slot do patrocinador
 			sponsors[index] = {}
@@ -827,7 +821,6 @@ func _open_upgrade_selection() -> void:
 		]
 		button.custom_minimum_size.y = 40
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		button.disabled = float(Database.user_team.get("orcamento", 0.0)) < player_rd_cost / 1_000_000.0
 		var team_stats := Database.calculate_team_dev_stats(Database.user_team)
 		if str(selection["atributo"]) == "Peso":
 			button.disabled = button.disabled or float(team_stats.get("Peso", 778.0)) <= 768.0
@@ -856,7 +849,7 @@ func _open_upgrade_selection() -> void:
 
 func _start_team_upgrade(option: Dictionary, delivery_races: int, dialog: Window) -> void:
 	if not Database.schedule_user_team_upgrade(str(option.get("atributo", "")), float(option.get("valor", 0.0)), delivery_races):
-		push_warning("Não foi possível iniciar a melhoria: verifique os slots disponíveis e o caixa da equipe.")
+		push_warning("Não foi possível iniciar a melhoria: verifique os slots, o teto de gastos e os limites de desenvolvimento.")
 		return
 	dialog.queue_free()
 	build_ui()
@@ -1037,6 +1030,7 @@ func _open_sponsors_market_modal() -> void:
 					# Credita o valor adiantado no caixa do time
 					var current_cash = float(Database.user_team.get("orcamento", 0.0))
 					var sponsor_advance := float(player_sponsor.get("valor_temporada", 0.0))
+					player_sponsor["valor_adiantado"] = sponsor_advance
 					Database.user_team["orcamento"] = current_cash + sponsor_advance
 					Database.user_team["patrocinadores"] = current_sponsors
 					Database.register_financial_transaction("patrocinios_acumulados", sponsor_advance)

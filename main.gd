@@ -5,6 +5,7 @@ var current_view_node: Node = null
 var nav_buttons: Dictionary = {}
 var esc_modal: Control = null
 var tutorial_overlay: TutorialOverlay
+var financial_alert_dialog: Window
 
 var views = {
 	"dashboard": preload("res://views/dashboard_view.gd"),
@@ -44,6 +45,11 @@ func _ready() -> void:
 	var bg_style = StyleBoxFlat.new()
 	bg_style.bg_color = Color("#0c0d0e")
 	add_theme_stylebox_override("panel", bg_style)
+
+	if not Database.manager_capital_injection_suggested.is_connected(_on_manager_capital_injection_suggested):
+		Database.manager_capital_injection_suggested.connect(_on_manager_capital_injection_suggested)
+	if not Database.manager_bankruptcy_declared.is_connected(_on_manager_bankruptcy_declared):
+		Database.manager_bankruptcy_declared.connect(_on_manager_bankruptcy_declared)
 	
 	setup_layout()
 	
@@ -53,6 +59,7 @@ func _ready() -> void:
 		Database.language_changed.connect(_on_language_changed)
 	
 	switch_view(start_view)
+	Database.check_manager_bankruptcy(true)
 
 func _on_language_changed() -> void:
 	var active_view := Database.current_view
@@ -479,3 +486,143 @@ func _return_to_main_menu_scene() -> void:
 	var scene_error := get_tree().change_scene_to_file("res://views/main_menu_view.tscn")
 	if scene_error != OK:
 		push_error("Não foi possível voltar ao menu principal. Erro: %d" % scene_error)
+
+func _on_manager_capital_injection_suggested(team_name: String, cash_millions: float) -> void:
+	if Database.game_mode != "manager":
+		return
+	if is_instance_valid(financial_alert_dialog):
+		return
+	var dialog := _create_financial_alert_window(
+		Database.tr_text("FINANCIAL_CRISIS_TITLE"),
+		ApexUITheme.FINANCIAL_WARNING_COLOR
+	)
+	financial_alert_dialog = dialog
+	dialog.tree_exited.connect(_clear_financial_alert_dialog.bind(dialog))
+	dialog.close_requested.connect(dialog.queue_free)
+
+	var message := Label.new()
+	message.text = Database.tr_text("FINANCIAL_CRISIS_MESSAGE") % [
+		team_name, _format_financial_balance(cash_millions)
+	]
+	message.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	dialog.get_node("Panel/Margin/Content").add_child(message)
+
+	var description := Label.new()
+	description.text = Database.tr_text("TEAM_TAB_CAPITAL_DESC")
+	description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	dialog.get_node("Panel/Margin/Content").add_child(description)
+
+	var amount_input := SpinBox.new()
+	amount_input.min_value = 10.0
+	amount_input.max_value = 50.0
+	amount_input.step = 1.0
+	amount_input.value = 10.0
+	amount_input.suffix = "M"
+	dialog.get_node("Panel/Margin/Content").add_child(amount_input)
+
+	var actions := HBoxContainer.new()
+	var inject_button := Button.new()
+	inject_button.text = Database.tr_text("TEAM_TAB_CAPITAL_CONFIRM")
+	inject_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inject_button.pressed.connect(func():
+		if not Database.inject_team_capital(amount_input.value):
+			push_warning("A injeção não foi realizada. Verifique a disponibilidade do recurso.")
+			return
+		dialog.queue_free()
+		if is_instance_valid(current_view_node) and current_view_node.has_method("build_ui"):
+			current_view_node.build_ui()
+	)
+	actions.add_child(inject_button)
+
+	var dismiss_button := Button.new()
+	dismiss_button.text = Database.tr_text("FINANCIAL_CRISIS_DISMISS")
+	dismiss_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dismiss_button.pressed.connect(dialog.queue_free)
+	actions.add_child(dismiss_button)
+	dialog.get_node("Panel/Margin/Content").add_child(actions)
+
+	get_tree().root.add_child(dialog)
+	dialog.popup_centered()
+
+func _on_manager_bankruptcy_declared(team_name: String, cash_millions: float) -> void:
+	if Database.game_mode != "manager":
+		return
+	if is_instance_valid(financial_alert_dialog):
+		financial_alert_dialog.queue_free()
+	get_tree().paused = true
+	var dialog := _create_financial_alert_window(
+		Database.tr_text("FINANCIAL_BANKRUPTCY_TITLE"),
+		ApexUITheme.BANKRUPTCY_ALERT_COLOR
+	)
+	financial_alert_dialog = dialog
+	dialog.tree_exited.connect(_clear_financial_alert_dialog.bind(dialog))
+	dialog.process_mode = Node.PROCESS_MODE_ALWAYS
+	dialog.close_requested.connect(_prevent_bankruptcy_dialog_close)
+
+	var message := Label.new()
+	message.text = Database.tr_text("FINANCIAL_BANKRUPTCY_MESSAGE") % [team_name, absf(cash_millions)]
+	message.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	dialog.get_node("Panel/Margin/Content").add_child(message)
+
+	var restart_button := Button.new()
+	restart_button.text = Database.tr_text("FINANCIAL_BANKRUPTCY_NEW_GAME")
+	restart_button.custom_minimum_size.y = 40
+	restart_button.pressed.connect(func():
+		dialog.queue_free()
+		get_tree().paused = false
+		Database.active_engine = null
+		Database.active_engine_state.clear()
+		Database.current_view = "main_menu"
+		var scene_error := get_tree().change_scene_to_file("res://views/main_menu_view.tscn")
+		if scene_error != OK:
+			push_error("Não foi possível voltar ao menu principal após a falência. Erro: %d" % scene_error)
+	)
+	dialog.get_node("Panel/Margin/Content").add_child(restart_button)
+
+	get_tree().root.add_child(dialog)
+	dialog.popup_centered()
+
+func _create_financial_alert_window(title_text: String, accent_color: Color) -> Window:
+	var dialog := Window.new()
+	dialog.title = title_text
+	dialog.size = Vector2i(560, 320)
+	dialog.exclusive = true
+	dialog.process_mode = Node.PROCESS_MODE_ALWAYS
+
+	var margin := MarginContainer.new()
+	margin.name = "Margin"
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 18)
+	margin.add_theme_constant_override("margin_right", 18)
+	margin.add_theme_constant_override("margin_top", 16)
+	margin.add_theme_constant_override("margin_bottom", 16)
+	var content := VBoxContainer.new()
+	content.name = "Content"
+	content.add_theme_constant_override("separation", 14)
+
+	var title := Label.new()
+	title.text = title_text
+	title.add_theme_color_override("font_color", accent_color)
+	title.add_theme_font_size_override("font_size", 18)
+	content.add_child(title)
+	margin.add_child(content)
+
+	var panel := PanelContainer.new()
+	panel.name = "Panel"
+	panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	panel.add_theme_stylebox_override("panel", ApexUITheme.create_financial_alert_style(accent_color))
+	panel.add_child(margin)
+	dialog.add_child(panel)
+	return dialog
+
+func _clear_financial_alert_dialog(dialog: Window) -> void:
+	if financial_alert_dialog == dialog:
+		financial_alert_dialog = null
+
+func _prevent_bankruptcy_dialog_close() -> void:
+	pass
+
+func _format_financial_balance(balance_millions: float) -> String:
+	if balance_millions < 0.0:
+		return "-$%.1fM" % absf(balance_millions)
+	return "$%.1fM" % balance_millions
