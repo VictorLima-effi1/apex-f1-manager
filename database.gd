@@ -5,6 +5,7 @@ var current_gp: int = 1
 var current_view: String = "dashboard"
 var race_finished: bool = false
 var game_mode: String = "manager"
+var developer_debug_mode: bool = false
 var manager_difficulty: String = "normal"
 var active_engine: RaceEngine = null
 var active_engine_state: Dictionary = {}

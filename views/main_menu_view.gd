@@ -52,6 +52,15 @@ func _process(delta: float) -> void:
 	time_passed += delta * bg_speed
 	queue_redraw()
 
+func _input(event: InputEvent) -> void:
+	var key_event := event as InputEventKey
+	if key_event == null or not key_event.pressed or key_event.echo:
+		return
+	if key_event.ctrl_pressed and (key_event.keycode == KEY_D or key_event.physical_keycode == KEY_D) \
+	and not is_instance_valid(active_modal):
+		_show_debug_password_modal()
+		get_viewport().set_input_as_handled()
+
 func _draw() -> void:
 	var screen_size = get_viewport_rect().size
 	draw_rect(Rect2(Vector2.ZERO, screen_size), Color("#0b0e14"))
@@ -69,6 +78,89 @@ func _draw() -> void:
 				var pos = Vector2(c * cell_w + wave_offset_x - 30, r * cell_h + wave_offset_y - 30)
 				var alpha = 0.03 + (sin(time_passed + c * 0.4) * 0.015)
 				draw_rect(Rect2(pos, Vector2(cell_w * 0.85, cell_h * 0.85)), Color(1, 1, 1, alpha))
+
+func _show_debug_password_modal() -> void:
+	active_modal = ColorRect.new()
+	active_modal.set_anchors_preset(Control.PRESET_FULL_RECT)
+	active_modal.color = Color(0, 0, 0, 0.82)
+	active_modal.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(active_modal)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	active_modal.add_child(center)
+
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(380, 210)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.06, 0.08, 0.12, 0.98)
+	style.border_width_top = 4
+	style.border_color = Color("#ef4444")
+	style.set_corner_radius_all(8)
+	card.add_theme_stylebox_override("panel", style)
+	center.add_child(card)
+
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 24)
+	margin.add_theme_constant_override("margin_right", 24)
+	margin.add_theme_constant_override("margin_top", 20)
+	margin.add_theme_constant_override("margin_bottom", 20)
+	card.add_child(margin)
+
+	var layout := VBoxContainer.new()
+	layout.add_theme_constant_override("separation", 12)
+	margin.add_child(layout)
+
+	var title := Label.new()
+	title.text = "MODO DE DEPURACAO"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_color_override("font_color", Color("#ef4444"))
+	title.add_theme_font_size_override("font_size", 18)
+	layout.add_child(title)
+
+	var error_label := Label.new()
+	error_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	error_label.add_theme_color_override("font_color", Color("#f87171"))
+	layout.add_child(error_label)
+
+	var password_input := LineEdit.new()
+	password_input.placeholder_text = "Senha do desenvolvedor"
+	password_input.secret = true
+	password_input.text_submitted.connect(func(_text: String): _submit_debug_password(password_input, error_label))
+	layout.add_child(password_input)
+
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 10)
+	layout.add_child(actions)
+
+	var cancel_button := Button.new()
+	cancel_button.text = "Cancelar"
+	cancel_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cancel_button.pressed.connect(_close_debug_password_modal)
+	actions.add_child(cancel_button)
+
+	var confirm_button := Button.new()
+	confirm_button.text = "Desbloquear"
+	confirm_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	confirm_button.pressed.connect(_submit_debug_password.bind(password_input, error_label))
+	actions.add_child(confirm_button)
+
+	password_input.call_deferred("grab_focus")
+
+func _submit_debug_password(password_input: LineEdit, error_label: Label) -> void:
+	if password_input.text == "APEX":
+		Database.developer_debug_mode = true
+		_close_debug_password_modal()
+	else:
+		error_label.text = "Senha incorreta."
+		password_input.clear()
+		password_input.grab_focus()
+
+func _close_debug_password_modal() -> void:
+	if is_instance_valid(active_modal):
+		active_modal.queue_free()
+		active_modal = null
+
 func build_ui() -> void:
 	for c in get_children():
 		c.queue_free()

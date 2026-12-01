@@ -1,8 +1,113 @@
 extends Control
 
+const DEFAULT_TRACK_MAP_TEAM_COLORS: Dictionary = {
+	"red bull racing": "#1600a0",
+	"ferrari": "#f30008",
+	"mclaren": "#ff4e0a",
+	"mercedes": "#63baed",
+	"aston martin": "#097f10",
+	"alpine": "#ff47a1",
+	"haas": "#ffffff",
+	"racing bulls": "#5350ff",
+	"williams": "#2b28ff",
+	"audi": "#ff2621",
+	"cadillac": "#000000",
+	"apex grand prix": "#38bdf8"
+}
+
+class TrackMapRenderer extends Control:
+	var track_points: PackedVector2Array = PackedVector2Array()
+	var cumulative_distances: PackedFloat32Array = PackedFloat32Array()
+	var total_track_length: float = 0.0
+	var car_markers: Array[Dictionary] = []
+	var reference_points: Dictionary = {}
+
+	func set_track_points(points: PackedVector2Array) -> void:
+		track_points = points
+		cumulative_distances = PackedFloat32Array()
+		cumulative_distances.append(0.0)
+		total_track_length = 0.0
+		for i in range(1, track_points.size()):
+			total_track_length += track_points[i - 1].distance_to(track_points[i])
+			cumulative_distances.append(total_track_length)
+		queue_redraw()
+
+	func set_car_markers(markers: Array[Dictionary]) -> void:
+		car_markers = markers
+		queue_redraw()
+
+	func set_reference_points(points: Dictionary) -> void:
+		reference_points = points.duplicate()
+		queue_redraw()
+
+	func _get_track_point(progress: float) -> Vector2:
+		if track_points.is_empty() or total_track_length <= 0.0:
+			return Vector2.ZERO
+		var target_distance := fposmod(progress, 1.0) * total_track_length
+		for i in range(1, track_points.size()):
+			if target_distance <= cumulative_distances[i]:
+				var segment_length := cumulative_distances[i] - cumulative_distances[i - 1]
+				var segment_progress := 0.0
+				if segment_length > 0.0:
+					segment_progress = (target_distance - cumulative_distances[i - 1]) / segment_length
+				return track_points[i - 1].lerp(track_points[i], segment_progress)
+		return track_points[0]
+
+	func _draw() -> void:
+		if track_points.size() < 2 or size.x <= 0.0 or size.y <= 0.0:
+			return
+		var drawing_size := Vector2(size.x - 16.0, size.y - 16.0)
+		var scale_factor := minf(drawing_size.x, drawing_size.y) / 500.0
+		if scale_factor <= 0.0:
+			return
+		var offset := (size - Vector2(500.0, 500.0) * scale_factor) * 0.5
+		var screen_points := PackedVector2Array()
+		for point in track_points:
+			screen_points.append(offset + point * scale_factor)
+		draw_polyline(screen_points, Color.WHITE, 4.0, true)
+
+		_draw_reference_point("start_finish", "S/F", Color("#facc15"), offset, scale_factor, true)
+		if Database.developer_debug_mode:
+			_draw_reference_point("pit_entry", "PIT IN", Color("#38bdf8"), offset, scale_factor)
+			_draw_reference_point("pit_exit", "PIT OUT", Color("#34d399"), offset, scale_factor)
+
+		for marker in car_markers:
+			var progress := float(marker.get("progress", 0.0))
+			var marker_position := offset + _get_track_point(progress) * scale_factor
+			var marker_color_value: Variant = marker.get("color", Color("#94a3b8"))
+			var marker_color: Color = Color("#94a3b8")
+			if typeof(marker_color_value) == TYPE_COLOR:
+				marker_color = marker_color_value
+			var is_player_team := bool(marker.get("is_player_team", false))
+			var marker_radius := 6.8 if is_player_team else 6.0
+			draw_circle(marker_position, marker_radius, marker_color)
+			draw_arc(marker_position, marker_radius, 0.0, TAU, 20, Color("#0f172a"), 1.0, true)
+
+	func _draw_reference_point(key: String, label: String, color: Color, offset: Vector2, scale_factor: float, is_line: bool = false) -> void:
+		if not reference_points.has(key):
+			return
+		var configured_progress := float(reference_points[key])
+		if configured_progress < 0.0:
+			return
+		var progress := fposmod(configured_progress, 1.0)
+		var point := offset + _get_track_point(progress) * scale_factor
+		if is_line:
+			var tangent := (_get_track_point(progress + 0.002) - _get_track_point(progress - 0.002)).normalized()
+			var normal := Vector2(-tangent.y, tangent.x)
+			draw_line(point - normal * 12.0 * scale_factor, point + normal * 12.0 * scale_factor, color, 3.0, true)
+		else:
+			draw_circle(point, 5.0, color)
+		if ThemeDB.fallback_font != null:
+			draw_string(ThemeDB.fallback_font, point + Vector2(7.0, -7.0), label, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 10, color)
+
 var engine: RaceEngine
 var player_race_strategies: Dictionary = {}
 var manager_panel_container: VBoxContainer
+var track_map_panel: PanelContainer
+var track_map_renderer: TrackMapRenderer
+var track_map_team_colors: Dictionary = {}
+var retired_track_positions: Dictionary = {}
+var last_track_map_positions: Dictionary = {}
 
 @onready var top_title: Label
 @onready var weather_lbl: Label
@@ -20,7 +125,9 @@ var grip_value_label: Label
 @onready var race_grid_node: GridContainer
 @onready var log_text_node: RichTextLabel
 @onready var pit_log_text_node: RichTextLabel
+@onready var penalty_log_text_node: RichTextLabel
 
+var is_hovering_penalty_marker: bool = false
 var left_vbox: VBoxContainer
 var banner_container: PanelContainer
 var banner_label: Label
@@ -69,6 +176,8 @@ var simulation_running: bool = false
 var simulation_tick_accumulator: float = 0.0
 var race_lap_elapsed: float = 0.0
 var race_lap_duration: float = 0.0
+var race_grid_refresh_elapsed: float = 0.0
+var race_grid_refresh_pending: bool = true
 var ui_refresh_elapsed: float = 0.0
 var race_finish_handled: bool = false
 var red_flag_window: Window
@@ -99,9 +208,11 @@ func _ready() -> void:
 	if engine != null and engine.is_quali_done() and race_lap_duration <= 0.0:
 		race_lap_duration = engine._get_base_track_lap_time()
 
+	_build_track_map_team_colors()
 	build_ui()
 
 	_update_ui()
+	_update_track_map_positions()
 
 func build_ui() -> void:
 	for c in get_children():
@@ -229,6 +340,45 @@ func build_ui() -> void:
 	banner_container.add_child(margin_b)
 
 	left_vbox.add_child(banner_container)
+
+	track_map_panel = PanelContainer.new()
+	track_map_panel.custom_minimum_size.y = 235
+	track_map_panel.size_flags_vertical = Control.SIZE_SHRINK_END
+	var map_panel_style := StyleBoxFlat.new()
+	map_panel_style.bg_color = Color("#101317")
+	map_panel_style.set_border_width_all(1)
+	map_panel_style.border_color = Color("#334155")
+	map_panel_style.set_corner_radius_all(4)
+	map_panel_style.content_margin_left = 8
+	map_panel_style.content_margin_right = 8
+	map_panel_style.content_margin_top = 6
+	map_panel_style.content_margin_bottom = 6
+	track_map_panel.add_theme_stylebox_override("panel", map_panel_style)
+
+	var map_vbox := VBoxContainer.new()
+	map_vbox.add_theme_constant_override("separation", 4)
+	var map_title := Label.new()
+	map_title.text = Database.tr_text("RACE_TRACK_MAP")
+	map_title.add_theme_font_size_override("font_size", 13)
+	map_title.add_theme_color_override("font_color", Color("#ef4444"))
+	map_vbox.add_child(map_title)
+
+	track_map_renderer = TrackMapRenderer.new()
+	track_map_renderer.custom_minimum_size.y = 200
+	track_map_renderer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	track_map_renderer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var track_image_path := str(track_info.get("imagem", track_info.get("image", "")))
+	track_map_renderer.set_track_points(_load_svg_track_points(track_image_path))
+	var map_points: Dictionary = {
+		"start_finish": track_info.get("PontoLargada", 0.0),
+		"pit_entry": track_info.get("EntradaBox", -1.0),
+		"pit_exit": track_info.get("SaidaBox", -1.0)
+	}
+	track_map_renderer.set_reference_points(map_points)
+	map_vbox.add_child(track_map_renderer)
+	track_map_panel.add_child(map_vbox)
+	left_vbox.add_child(track_map_panel)
+
 	left_panel.add_child(left_vbox)
 	main_hbox.add_child(left_panel)
 	
@@ -259,6 +409,14 @@ func build_ui() -> void:
 	pit_log_text_node.scroll_following = true
 	tab_pits.add_child(pit_log_text_node)
 	tab_container.add_child(tab_pits)
+
+	var tab_penalties = VBoxContainer.new()
+	tab_penalties.name = Database.tr_text("RACE_PENALTIES_TAB")
+	penalty_log_text_node = RichTextLabel.new()
+	penalty_log_text_node.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	penalty_log_text_node.scroll_following = true
+	tab_penalties.add_child(penalty_log_text_node)
+	tab_container.add_child(tab_penalties)
 	
 	right_vbox.add_child(tab_container)
 
@@ -277,6 +435,476 @@ func build_ui() -> void:
 
 	
 	_update_ui()
+
+func _load_svg_track_points(svg_path: String) -> PackedVector2Array:
+	if svg_path.is_empty() or not FileAccess.file_exists(svg_path):
+		push_error("Arquivo SVG da pista não encontrado: %s" % svg_path)
+		return PackedVector2Array()
+	var svg_file := FileAccess.open(svg_path, FileAccess.READ)
+	if svg_file == null:
+		push_error("Não foi possível ler o traçado da pista: %s" % svg_path)
+		return PackedVector2Array()
+
+	var path_regex := RegEx.new()
+	path_regex.compile("<path[^>]*\\bd=\"([^\"]+)\"")
+	var path_match := path_regex.search(svg_file.get_as_text())
+	if path_match == null:
+		push_error("O SVG da pista não contém um traçado vetorial: %s" % svg_path)
+		return PackedVector2Array()
+	return _parse_svg_track_path(path_match.get_string(1))
+
+func _parse_svg_track_path(path_data: String) -> PackedVector2Array:
+	var token_regex := RegEx.new()
+	token_regex.compile("[A-Za-z]|[-+]?(?:\\d*\\.\\d+|\\d+\\.?\\d*)(?:[eE][-+]?\\d+)?")
+	var tokens: Array[String] = []
+	for token_match in token_regex.search_all(path_data):
+		tokens.append(token_match.get_string())
+
+	var points: Array[Vector2] = []
+	var command := ""
+	var previous_command := ""
+	var current_point := Vector2.ZERO
+	var subpath_start := Vector2.ZERO
+	var previous_control := Vector2.ZERO
+	var token_index := 0
+
+	while token_index < tokens.size():
+		if _is_svg_path_command(tokens[token_index]):
+			command = tokens[token_index]
+			token_index += 1
+			if command.to_upper() == "Z":
+				_append_track_point(points, subpath_start)
+				current_point = subpath_start
+				previous_command = "Z"
+				command = ""
+				continue
+		elif command.is_empty():
+			push_error("Comando inesperado no traçado SVG da pista.")
+			return PackedVector2Array()
+
+		var command_type := command.to_upper()
+		var is_relative := command != command_type
+		match command_type:
+			"M":
+				if token_index + 1 >= tokens.size():
+					break
+				var move_point := Vector2(float(tokens[token_index]), float(tokens[token_index + 1]))
+				token_index += 2
+				current_point = current_point + move_point if is_relative else move_point
+				subpath_start = current_point
+				_append_track_point(points, current_point)
+				previous_command = "M"
+				command = "l" if is_relative else "L"
+			"L":
+				if token_index + 1 >= tokens.size():
+					break
+				var line_point := Vector2(float(tokens[token_index]), float(tokens[token_index + 1]))
+				token_index += 2
+				current_point = current_point + line_point if is_relative else line_point
+				_append_track_point(points, current_point)
+				previous_command = "L"
+			"H":
+				var horizontal_value := float(tokens[token_index])
+				token_index += 1
+				if is_relative:
+					current_point.x += horizontal_value
+				else:
+					current_point.x = horizontal_value
+				_append_track_point(points, current_point)
+				previous_command = "H"
+			"V":
+				var vertical_value := float(tokens[token_index])
+				token_index += 1
+				if is_relative:
+					current_point.y += vertical_value
+				else:
+					current_point.y = vertical_value
+				_append_track_point(points, current_point)
+				previous_command = "V"
+			"C":
+				if token_index + 5 >= tokens.size():
+					break
+				var control_one := Vector2(float(tokens[token_index]), float(tokens[token_index + 1]))
+				var control_two := Vector2(float(tokens[token_index + 2]), float(tokens[token_index + 3]))
+				var curve_end := Vector2(float(tokens[token_index + 4]), float(tokens[token_index + 5]))
+				token_index += 6
+				if is_relative:
+					control_one += current_point
+					control_two += current_point
+					curve_end += current_point
+				_append_cubic_track_points(points, current_point, control_one, control_two, curve_end)
+				current_point = curve_end
+				previous_control = control_two
+				previous_command = "C"
+			"S":
+				if token_index + 3 >= tokens.size():
+					break
+				var smooth_control_one := current_point
+				if previous_command in ["C", "S"]:
+					smooth_control_one = current_point * 2.0 - previous_control
+				var smooth_control_two := Vector2(float(tokens[token_index]), float(tokens[token_index + 1]))
+				var smooth_end := Vector2(float(tokens[token_index + 2]), float(tokens[token_index + 3]))
+				token_index += 4
+				if is_relative:
+					smooth_control_two += current_point
+					smooth_end += current_point
+				_append_cubic_track_points(points, current_point, smooth_control_one, smooth_control_two, smooth_end)
+				current_point = smooth_end
+				previous_control = smooth_control_two
+				previous_command = "S"
+			"A":
+				if token_index + 6 >= tokens.size():
+					break
+				var radius_x := absf(float(tokens[token_index]))
+				var radius_y := absf(float(tokens[token_index + 1]))
+				var axis_rotation := float(tokens[token_index + 2])
+				var large_arc := not is_zero_approx(float(tokens[token_index + 3]))
+				var sweep := not is_zero_approx(float(tokens[token_index + 4]))
+				var arc_end := Vector2(float(tokens[token_index + 5]), float(tokens[token_index + 6]))
+				token_index += 7
+				if is_relative:
+					arc_end += current_point
+				for arc_point in _sample_svg_arc(current_point, arc_end, radius_x, radius_y, axis_rotation, large_arc, sweep):
+					_append_track_point(points, arc_point)
+				current_point = arc_end
+				previous_command = "A"
+			_:
+				push_error("Comando SVG não suportado no traçado da pista: %s" % command)
+				return PackedVector2Array()
+
+	if points.size() < 2:
+		push_error("Não foi possível interpretar o traçado SVG da pista.")
+		return PackedVector2Array()
+	var packed_points := PackedVector2Array()
+	for point in points:
+		packed_points.append(point)
+	return packed_points
+
+func _is_svg_path_command(token: String) -> bool:
+	return token.length() == 1 and token.to_upper() in ["M", "L", "H", "V", "C", "S", "A", "Z"]
+
+func _append_track_point(points: Array[Vector2], point: Vector2) -> void:
+	if points.is_empty() or points[points.size() - 1].distance_to(point) > 0.01:
+		points.append(point)
+
+func _append_cubic_track_points(points: Array[Vector2], start: Vector2, control_one: Vector2, control_two: Vector2, finish: Vector2) -> void:
+	for step in range(1, 13):
+		var t := float(step) / 12.0
+		var inverse_t := 1.0 - t
+		var point := start * pow(inverse_t, 3.0) \
+			+ control_one * (3.0 * pow(inverse_t, 2.0) * t) \
+			+ control_two * (3.0 * inverse_t * pow(t, 2.0)) \
+			+ finish * pow(t, 3.0)
+		_append_track_point(points, point)
+
+func _sample_svg_arc(start: Vector2, finish: Vector2, radius_x: float, radius_y: float, rotation_degrees: float, large_arc: bool, sweep: bool) -> Array[Vector2]:
+	var sampled_points: Array[Vector2] = []
+	if is_zero_approx(radius_x) or is_zero_approx(radius_y) or start.is_equal_approx(finish):
+		sampled_points.append(finish)
+		return sampled_points
+
+	var phi := deg_to_rad(rotation_degrees)
+	var cosine_phi := cos(phi)
+	var sine_phi := sin(phi)
+	var half_delta := (start - finish) * 0.5
+	var start_x_prime := cosine_phi * half_delta.x + sine_phi * half_delta.y
+	var start_y_prime := -sine_phi * half_delta.x + cosine_phi * half_delta.y
+	var radius_x_squared := radius_x * radius_x
+	var radius_y_squared := radius_y * radius_y
+	var scale_ratio := (start_x_prime * start_x_prime / radius_x_squared) + (start_y_prime * start_y_prime / radius_y_squared)
+	if scale_ratio > 1.0:
+		var radius_scale := sqrt(scale_ratio)
+		radius_x *= radius_scale
+		radius_y *= radius_scale
+		radius_x_squared = radius_x * radius_x
+		radius_y_squared = radius_y * radius_y
+
+	var numerator := maxf(0.0, radius_x_squared * radius_y_squared - radius_x_squared * start_y_prime * start_y_prime - radius_y_squared * start_x_prime * start_x_prime)
+	var denominator := radius_x_squared * start_y_prime * start_y_prime + radius_y_squared * start_x_prime * start_x_prime
+	if denominator <= 0.0:
+		sampled_points.append(finish)
+		return sampled_points
+	var center_scale := sqrt(numerator / denominator)
+	if large_arc == sweep:
+		center_scale = -center_scale
+	var center_x_prime := center_scale * radius_x * start_y_prime / radius_y
+	var center_y_prime := center_scale * -radius_y * start_x_prime / radius_x
+	var center := Vector2(
+		cosine_phi * center_x_prime - sine_phi * center_y_prime + (start.x + finish.x) * 0.5,
+		sine_phi * center_x_prime + cosine_phi * center_y_prime + (start.y + finish.y) * 0.5
+	)
+	var start_vector := Vector2((start_x_prime - center_x_prime) / radius_x, (start_y_prime - center_y_prime) / radius_y)
+	var finish_vector := Vector2((-start_x_prime - center_x_prime) / radius_x, (-start_y_prime - center_y_prime) / radius_y)
+	var start_angle := atan2(start_vector.y, start_vector.x)
+	var angle_delta := atan2(start_vector.cross(finish_vector), start_vector.dot(finish_vector))
+	if not sweep and angle_delta > 0.0:
+		angle_delta -= TAU
+	elif sweep and angle_delta < 0.0:
+		angle_delta += TAU
+
+	var segment_count := maxi(4, ceili(absf(angle_delta) / (PI / 12.0)))
+	for step in range(1, segment_count + 1):
+		var angle := start_angle + angle_delta * float(step) / float(segment_count)
+		var rotated_point := Vector2(
+			radius_x * cos(angle),
+			radius_y * sin(angle)
+		)
+		sampled_points.append(Vector2(
+			cosine_phi * rotated_point.x - sine_phi * rotated_point.y + center.x,
+			sine_phi * rotated_point.x + cosine_phi * rotated_point.y + center.y
+		))
+	return sampled_points
+
+func _update_track_map_positions() -> void:
+	if not is_instance_valid(track_map_renderer) or engine == null:
+		return
+	if not engine.is_quali_done():
+		_update_qualifying_track_map_positions()
+		return
+
+	var leader_time := 0.0
+	for driver in engine.race_drivers:
+		if str(driver.get("Status", "")) == "Na Pista":
+			leader_time = float(driver.get("TempoTotal", 0.0))
+			break
+
+	var lap_duration := race_lap_duration
+	if lap_duration <= 0.0:
+		lap_duration = engine._get_base_track_lap_time()
+	var elapsed_seconds := race_lap_elapsed + simulation_tick_accumulator
+	var marker_data: Array[Dictionary] = []
+	for index in range(engine.race_drivers.size()):
+		var driver: Dictionary = engine.race_drivers[index]
+		var driver_name := str(driver.get("Nome", "Piloto"))
+		var progress := 0.0
+		if str(driver.get("Status", "")) != "Na Pista":
+			if not retired_track_positions.has(driver_name):
+				retired_track_positions[driver_name] = last_track_map_positions.get(
+					driver_name,
+					_calculate_track_progress(driver, leader_time, elapsed_seconds, lap_duration, index)
+				)
+			progress = float(retired_track_positions[driver_name])
+		elif engine.current_lap > 0 and bool(driver.get("is_in_pit", false)):
+			progress = _get_track_anchor("EntradaBox", _get_start_finish_progress())
+			last_track_map_positions[driver_name] = progress
+		elif engine.current_lap > 0 and int(driver.get("map_pit_exit_lap", -1)) == engine.current_lap:
+			var driver_lap_duration := float(driver.get("LastLapTime", lap_duration))
+			if driver_lap_duration <= 0.0 or driver_lap_duration >= 900.0:
+				driver_lap_duration = lap_duration
+			progress = fposmod(
+				_get_track_anchor("SaidaBox", _get_start_finish_progress())
+				+ _get_track_direction_sign() * clampf(elapsed_seconds / driver_lap_duration, 0.0, 1.0),
+				1.0
+			)
+			last_track_map_positions[driver_name] = progress
+		else:
+			progress = _calculate_track_progress(driver, leader_time, elapsed_seconds, lap_duration, index)
+			last_track_map_positions[driver_name] = progress
+
+		marker_data.append({
+			"progress": progress,
+			"color": _get_driver_team_color(driver),
+			"is_player_team": _is_manager_team_driver(driver)
+		})
+	track_map_renderer.set_car_markers(marker_data)
+
+func _update_qualifying_track_map_positions() -> void:
+	var marker_data: Array[Dictionary] = []
+	var default_lap_duration := engine._get_base_track_lap_time() * 1.08
+	for driver in engine.active_quali_drivers:
+		var quali_state := str(driver.get("quali_state", "Box"))
+		if quali_state == "Box":
+			if bool(driver.get("is_in_pit", false)) and bool(driver.get("has_left_pits", false)):
+				marker_data.append({
+					"progress": _get_track_anchor("EntradaBox", _get_start_finish_progress()),
+					"color": _get_driver_team_color(driver),
+					"is_player_team": _is_manager_team_driver(driver)
+				})
+			continue
+		if quali_state not in ["Em pista", "Hot Lap", "Em Entrada"]:
+			continue
+		var lap_duration := float(driver.get("quali_lap_duration", default_lap_duration))
+		if lap_duration <= 0.0 or lap_duration >= 900.0:
+			lap_duration = default_lap_duration
+		var elapsed := maxf(
+			0.0,
+			float(driver.get("progress", 0.0)) + simulation_tick_accumulator
+			- float(driver.get("map_progress_origin", 0.0))
+		)
+		var fraction := clampf(elapsed / lap_duration, 0.0, 1.0)
+		var start_finish := _get_start_finish_progress()
+		var progress := start_finish
+		match quali_state:
+			"Em pista":
+				if _has_track_anchor("SaidaBox"):
+					progress = _get_segment_track_progress(_get_track_anchor("SaidaBox", start_finish), start_finish, fraction)
+				else:
+					progress = fposmod(start_finish + _get_track_direction_sign() * fraction, 1.0)
+			"Hot Lap":
+				progress = fposmod(start_finish + _get_track_direction_sign() * fraction, 1.0)
+			"Em Entrada":
+				if _has_track_anchor("EntradaBox"):
+					progress = _get_segment_track_progress(start_finish, _get_track_anchor("EntradaBox", start_finish), fraction)
+				else:
+					progress = fposmod(start_finish + _get_track_direction_sign() * fraction, 1.0)
+		marker_data.append({
+			"progress": progress,
+			"color": _get_driver_team_color(driver),
+			"is_player_team": _is_manager_team_driver(driver)
+		})
+	track_map_renderer.set_car_markers(marker_data)
+
+func _calculate_track_progress(driver: Dictionary, leader_time: float, elapsed_seconds: float, lap_duration: float, grid_index: int) -> float:
+	var start_finish_progress := _get_start_finish_progress()
+	var direction_sign := _get_track_direction_sign()
+	if engine.current_lap == 0 and not engine.is_race_running:
+		var grid_position := maxi(1, int(driver.get("grid_start_pos", grid_index + 1)))
+		var grid_gap := float(grid_position - 1) * RaceEngine.STARTING_GRID_GAP_SECONDS
+		return fposmod(start_finish_progress - direction_sign * grid_gap / lap_duration, 1.0)
+
+	var driver_lap_duration := float(driver.get("LastLapTime", lap_duration))
+	if driver_lap_duration <= 0.0 or driver_lap_duration >= 900.0:
+		driver_lap_duration = lap_duration
+	var time_gap := float(driver.get("TempoTotal", leader_time)) - leader_time
+	return fposmod(start_finish_progress + direction_sign * (elapsed_seconds - time_gap) / driver_lap_duration, 1.0)
+
+func _get_driver_lap_duration(driver: Dictionary, fallback: float) -> float:
+	var duration := float(driver.get("LastLapTime", 0.0))
+	if duration <= 0.0 or duration >= 900.0:
+		duration = float(driver.get("BestQualiTime", 0.0))
+	if duration <= 0.0 or duration >= 900.0:
+		duration = fallback
+	return maxf(1.0, duration)
+
+func _get_driver_live_race_time(driver: Dictionary) -> float:
+	var race_time := float(driver.get("TempoTotal", 0.0))
+	if engine.is_race_running and not engine.is_finished() and race_lap_elapsed > 0.0:
+		var driver_lap_duration := _get_driver_lap_duration(driver, race_lap_duration)
+		race_time += race_lap_elapsed * (1.0 - race_lap_duration / driver_lap_duration)
+	return race_time
+
+func _get_driver_live_gap(driver: Dictionary, leader: Dictionary) -> float:
+	return _get_driver_live_race_time(driver) - _get_driver_live_race_time(leader)
+
+func _format_driver_live_gap(gap: float, leader_lap_duration: float) -> String:
+	var laps_behind := int(floor(gap / maxf(1.0, leader_lap_duration)))
+	if laps_behind > 0:
+		var key := "RACE_LAPS_BEHIND" if laps_behind == 1 else "RACE_LAPS_BEHIND_PLURAL"
+		return Database.tr_text(key) % laps_behind
+	if gap < 0.0:
+		return "-%.3fs" % absf(gap)
+	return "+%.3fs" % gap
+
+func _get_start_finish_progress() -> float:
+	if engine == null:
+		return 0.0
+	return fposmod(float(engine.track.get("PontoLargada", 0.0)), 1.0)
+
+func _get_track_direction_sign() -> float:
+	if engine != null and bool(engine.track.get("SentidoInverso", false)):
+		return -1.0
+	return 1.0
+
+func _has_track_anchor(key: String) -> bool:
+	if engine == null:
+		return false
+	var field := "SaidaBox" if key == "SaidaBox" else "EntradaBox"
+	return float(engine.track.get(field, -1.0)) >= 0.0
+
+func _get_track_anchor(key: String, fallback: float) -> float:
+	if engine == null:
+		return fposmod(fallback, 1.0)
+	var field := "SaidaBox" if key == "SaidaBox" else "EntradaBox"
+	var anchor := float(engine.track.get(field, -1.0))
+	return fposmod(anchor, 1.0) if anchor >= 0.0 else fposmod(fallback, 1.0)
+
+func _get_segment_track_progress(start: float, end: float, fraction: float) -> float:
+	var direction_sign := _get_track_direction_sign()
+	var segment_length := fposmod((end - start) * direction_sign, 1.0)
+	return fposmod(start + direction_sign * segment_length * clampf(fraction, 0.0, 1.0), 1.0)
+
+func _get_driver_team_color(driver: Dictionary) -> Color:
+	var team_name := str(driver.get("Equipe", driver.get("equipe", ""))).strip_edges()
+	var team_key := team_name.to_lower()
+	if track_map_team_colors.has(team_key):
+		return track_map_team_colors[team_key]
+	var team := Database._get_team_by_name(team_name)
+	if team.is_empty() and _is_manager_team_driver(driver):
+		return _get_manager_team_color()
+	return _parse_team_color(team.get("cor", team.get("Cor", null)), Color("#94a3b8"))
+
+func _build_track_map_team_colors() -> void:
+	track_map_team_colors.clear()
+	for team_key in DEFAULT_TRACK_MAP_TEAM_COLORS:
+		track_map_team_colors[team_key] = Color.from_string(
+			str(DEFAULT_TRACK_MAP_TEAM_COLORS[team_key]),
+			Color("#94a3b8")
+		)
+	for team in Database.teams:
+		if team is Dictionary:
+			_register_track_map_team_color(team)
+	for team in [Database.selected_manager_team, Database.custom_team_data, Database.user_team]:
+		if team is Dictionary:
+			_register_track_map_team_color(team)
+
+func _register_track_map_team_color(team: Dictionary) -> void:
+	var team_name := str(team.get("Nome", team.get("nome", ""))).strip_edges()
+	var raw_color: Variant = team.get("cor", team.get("Cor", null))
+	if team_name.is_empty() or raw_color == null:
+		return
+	var team_key := team_name.to_lower()
+	var fallback_color: Color = track_map_team_colors.get(team_key, Color("#94a3b8"))
+	track_map_team_colors[team_key] = _parse_team_color(raw_color, fallback_color)
+
+func _parse_team_color(raw_color: Variant, fallback: Color) -> Color:
+	if typeof(raw_color) == TYPE_COLOR:
+		return raw_color
+	if typeof(raw_color) == TYPE_ARRAY:
+		return _parse_team_color_components(raw_color, fallback)
+	if typeof(raw_color) == TYPE_DICTIONARY:
+		var color_components: Array = [
+			raw_color.get("r", null),
+			raw_color.get("g", null),
+			raw_color.get("b", null)
+		]
+		if raw_color.has("a"):
+			color_components.append(raw_color["a"])
+		return _parse_team_color_components(color_components, fallback)
+	if typeof(raw_color) != TYPE_STRING and typeof(raw_color) != TYPE_STRING_NAME:
+		return fallback
+
+	var color_text := str(raw_color).strip_edges()
+	var invalid_color := Color(-1.0, -1.0, -1.0, -1.0)
+	var parsed_color := Color.from_string(color_text, invalid_color)
+	if parsed_color != invalid_color:
+		return parsed_color
+
+	if color_text.begins_with("Color(") and color_text.ends_with(")"):
+		color_text = color_text.trim_prefix("Color").trim_prefix("(").trim_suffix(")")
+	elif color_text.begins_with("(") and color_text.ends_with(")"):
+		color_text = color_text.trim_prefix("(").trim_suffix(")")
+	return _parse_team_color_components(color_text.split(",", false), fallback)
+
+func _parse_team_color_components(components: Array, fallback: Color) -> Color:
+	if components.size() < 3 or components.size() > 4:
+		return fallback
+	var values: Array[float] = []
+	for component in components:
+		var component_text := str(component).strip_edges()
+		if not component_text.is_valid_float():
+			return fallback
+		values.append(float(component_text))
+	return Color(values[0], values[1], values[2], values[3] if values.size() == 4 else 1.0)
+
+func _capture_retired_track_positions() -> void:
+	for driver in engine.race_drivers:
+		if str(driver.get("Status", "")) == "Na Pista":
+			continue
+		var driver_name := str(driver.get("Nome", "Piloto"))
+		if retired_track_positions.has(driver_name):
+			continue
+		if last_track_map_positions.has(driver_name):
+			retired_track_positions[driver_name] = last_track_map_positions[driver_name]
 
 func get_tutorial_steps() -> Array[Dictionary]:
 	var steps: Array[Dictionary] = []
@@ -493,6 +1121,7 @@ func _create_single_driver_quali_card(driver_index: int, driver_data: Dictionary
 			engine.quali_checker_flag
 			or not bool(driver_data.get("quali_retry_allowed", true))
 			or float(driver_data.get("timer_state", 0.0)) > 0.0
+			or _is_quali_release_queued(driver_data)
 		)
 		btn_action.disabled = eliminated or waiting_for_quali_release
 	btn_action.custom_minimum_size.x = 150
@@ -540,9 +1169,12 @@ func _on_manager_quali_action_pressed(driver_idx: int, tire_sel_idx: int, pace_s
 			if d_n == target_name:
 				var curr_state = str(d.get("quali_state", "Box"))
 				if curr_state == "Box":
-					if engine.quali_checker_flag or not bool(d.get("quali_retry_allowed", true)) or float(d.get("timer_state", 0.0)) > 0.0:
+					if engine.quali_checker_flag or not bool(d.get("quali_retry_allowed", true)) or float(d.get("timer_state", 0.0)) > 0.0 or _is_quali_release_queued(d):
 						return
 					d["quali_state"] = "Em pista"
+					d["quali_queue_pending"] = false
+					d["has_left_pits"] = true
+					d["map_progress_origin"] = 0.0
 					d["tire_compound"] = chosen_tire
 					d["estilo"] = chosen_pace
 					d["is_in_pit"] = false
@@ -634,6 +1266,12 @@ func _refresh_manager_strategy_confirmation_state() -> void:
 	_update_red_flag_modal_state()
 	_update_simulation_button()
 
+func _is_quali_release_queued(driver: Dictionary) -> bool:
+	if engine == null or not bool(driver.get("quali_queue_pending", false)):
+		return false
+	var current_quali_time := engine.quali_time_elapsed + simulation_tick_accumulator
+	return current_quali_time < float(driver.get("quali_release_at", current_quali_time))
+
 func _update_manager_quali_ui_state() -> void:
 	var user_drivers = _get_user_drivers()
 	var control_containers: Array[Node] = [manager_panel_container, red_flag_window]
@@ -672,6 +1310,7 @@ func _update_manager_quali_ui_state() -> void:
 						engine.quali_checker_flag
 						or not bool(driver.get("quali_retry_allowed", true))
 						or float(driver.get("timer_state", 0.0)) > 0.0
+						or _is_quali_release_queued(driver)
 					)
 					btn.disabled = eliminated or waiting_for_quali_release
 			if is_instance_valid(lbl):
@@ -765,12 +1404,10 @@ func _get_user_drivers() -> Array:
 func _get_manager_team_color() -> Color:
 	var raw_color: Variant = Database.user_team.get("cor", Database.user_team.get("Cor", null))
 	if raw_color == null:
-		raw_color = Database.selected_manager_team.get("cor", Database.selected_manager_team.get("Cor", Color("#38bdf8")))
-	if raw_color is Color:
-		return raw_color
-	return Color.from_string(str(raw_color), Color("#38bdf8"))
+		raw_color = Database.selected_manager_team.get("cor", Database.selected_manager_team.get("Cor", null))
+	return _parse_team_color(raw_color, Color("#38bdf8"))
 
-func _add_manager_driver_cell(text: String, highlight: bool = false) -> void:
+func _add_manager_driver_cell(text: String, highlight: bool = false, tooltip: String = "") -> void:
 	var panel := PanelContainer.new()
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.0, 0.0, 0.0, 0.22) if highlight else Color(0.0, 0.0, 0.0, 0.0)
@@ -781,12 +1418,58 @@ func _add_manager_driver_cell(text: String, highlight: bool = false) -> void:
 	style.content_margin_right = 3
 	panel.add_theme_stylebox_override("panel", style)
 	panel.custom_minimum_size.x = 150
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
 	var label := Label.new()
 	label.text = text
 	label.add_theme_font_size_override("font_size", 13)
 	label.add_theme_color_override("font_color", Color("#fca5a5") if highlight else Color("#ffffff"))
-	panel.add_child(label)
+	row.add_child(label)
+	if not tooltip.is_empty():
+		row.add_child(_create_penalty_marker(tooltip))
+	panel.add_child(row)
 	race_grid_node.add_child(panel)
+
+func _create_penalty_marker(tooltip: String) -> Label:
+	var marker := Label.new()
+	marker.text = "P"
+	marker.tooltip_text = tooltip
+	marker.mouse_filter = Control.MOUSE_FILTER_STOP
+	marker.mouse_entered.connect(_on_penalty_marker_mouse_entered)
+	marker.mouse_exited.connect(_on_penalty_marker_mouse_exited)
+	marker.add_theme_font_size_override("font_size", 12)
+	marker.add_theme_color_override("font_color", Color("#ef4444"))
+	return marker
+
+func _on_penalty_marker_mouse_entered() -> void:
+	is_hovering_penalty_marker = true
+
+func _on_penalty_marker_mouse_exited() -> void:
+	is_hovering_penalty_marker = false
+
+func _get_driver_penalty_tooltip(driver: Dictionary) -> String:
+	var descriptions: Array[String] = []
+	for penalty in driver.get("penalties", []):
+		if str(penalty.get("status", "pending")) != "pending":
+			continue
+		descriptions.append(str(penalty.get("description", "Penalidade")))
+	return "\n".join(descriptions)
+
+func _add_race_driver_cell(driver: Dictionary, text_color: Color) -> void:
+	var tooltip := _get_driver_penalty_tooltip(driver)
+	if tooltip.is_empty():
+		_add_cell(str(driver.get("Nome", "")), text_color)
+		return
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	var name_label := Label.new()
+	name_label.text = str(driver.get("Nome", ""))
+	name_label.add_theme_font_size_override("font_size", 13)
+	name_label.add_theme_color_override("font_color", text_color)
+	row.add_child(name_label)
+	row.add_child(_create_penalty_marker(tooltip))
+	race_grid_node.add_child(row)
 
 func _set_speed_mode(speed: float) -> void:
 	simulation_speed = speed
@@ -822,6 +1505,7 @@ func _skip_to_end_of_session() -> void:
 				await get_tree().process_frame
 		simulation_tick_accumulator = 0.0
 		race_lap_elapsed = 0.0
+		race_grid_refresh_pending = true
 		_update_simulation_button()
 		_update_ui()
 
@@ -846,6 +1530,17 @@ func _on_btn_start_pressed() -> void:
 
 	simulation_running = not simulation_running
 	if simulation_running and engine != null and engine.is_quali_done():
+		if not engine.is_race_running:
+			race_lap_elapsed = 0.0
+			race_grid_refresh_elapsed = 0.0
+			simulation_tick_accumulator = 0.0
+			race_grid_refresh_pending = true
+			race_lap_duration = engine._get_base_track_lap_time()
+			for driver in engine.race_drivers:
+				if int(driver.get("grid_start_pos", 0)) == 1 \
+				and str(driver.get("Status", "")) == "Na Pista":
+					race_lap_duration = _get_driver_lap_duration(driver, race_lap_duration)
+					break
 		engine.is_race_running = true
 	_update_simulation_button()
 
@@ -977,6 +1672,8 @@ func _update_ui() -> void:
 		grip_value_label.text = "%d%%" % int(round(engine.track_grip))
 
 	_update_safety_banner()
+	if is_instance_valid(track_map_panel):
+		track_map_panel.visible = true
 
 	if not engine.is_quali_done():
 		race_grid_node.columns = 9
@@ -985,7 +1682,9 @@ func _update_ui() -> void:
 	else:
 		race_grid_node.columns = 10
 		_update_session_clock()
-		_render_race_grid()
+		if not is_hovering_penalty_marker and race_grid_refresh_pending:
+			_render_race_grid()
+			race_grid_refresh_pending = false
 		
 	log_text_node.clear()
 	if "race_logs" in engine:
@@ -996,6 +1695,11 @@ func _update_ui() -> void:
 	if "pit_logs" in engine:
 		for pit_entry in engine.pit_logs:
 			pit_log_text_node.append_text(pit_entry + "\n")
+
+	penalty_log_text_node.clear()
+	if "penalty_logs" in engine:
+		for penalty_entry in engine.penalty_logs:
+			penalty_log_text_node.append_text(penalty_entry + "\n")
 
 	var is_mgr = true
 	if "game_mode" in Database:
@@ -1064,7 +1768,9 @@ func _update_session_clock() -> void:
 		]
 	else:
 		top_title.text = Database.tr_text("RACE_TITLE_LAP") % [
-			Database.current_gp, track_name, engine.current_lap, engine.total_laps
+			Database.current_gp, track_name,
+			engine.total_laps if engine.is_finished() else mini(engine.total_laps, engine.current_lap + 1),
+			engine.total_laps
 		]
 
 func _render_quali_grid() -> void:
@@ -1166,11 +1872,27 @@ func _render_race_grid() -> void:
 	_add_grid_header(Database.tr_text("RACE_POSITIONS_GAINED"), 120)
 		
 	var pos = 1
-	var leader_time = 0.0
-	if engine.race_drivers.size() > 0:
-		leader_time = float(engine.race_drivers[0].get("TempoTotal", 0.0))
-		
-	for d in engine.race_drivers:
+	var leader: Dictionary = {}
+	for driver in engine.race_drivers:
+		if str(driver.get("Status", "")) == "Na Pista" and (
+			leader.is_empty()
+			or _get_driver_live_race_time(driver) < _get_driver_live_race_time(leader)
+		):
+			leader = driver
+	if leader.is_empty() and not engine.race_drivers.is_empty():
+		leader = engine.race_drivers[0]
+	var leader_lap_duration := _get_driver_lap_duration(leader, race_lap_duration)
+
+	var display_drivers := engine.race_drivers.duplicate()
+	display_drivers.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var a_is_running := str(a.get("Status", "")) == "Na Pista"
+		var b_is_running := str(b.get("Status", "")) == "Na Pista"
+		if a_is_running != b_is_running:
+			return a_is_running
+		return _get_driver_live_gap(a, leader) < _get_driver_live_gap(b, leader)
+	)
+
+	for d in display_drivers:
 		var is_pit = d.get("is_in_pit", false)
 		var driver_status = str(d.get("Status", "Na Pista"))
 		
@@ -1183,9 +1905,9 @@ func _render_race_grid() -> void:
 		_add_cell("P" + str(pos), text_color)
 		var race_driver_name := str(d["Nome"])
 		if _is_manager_team_driver(d):
-			_add_manager_driver_cell(race_driver_name)
+			_add_manager_driver_cell(race_driver_name, false, _get_driver_penalty_tooltip(d))
 		else:
-			_add_cell(race_driver_name, text_color)
+			_add_race_driver_cell(d, text_color)
 		_add_cell(str(d.get("Equipe", "")), text_color)
 		
 		var compound = str(d.get("tire_compound", "Medium"))
@@ -1211,8 +1933,8 @@ func _render_race_grid() -> void:
 		elif pos == 1:
 			_add_cell(Database.tr_text("RACE_LEADER"), Color("#22c55e"))
 		else:
-			var diff = float(d.get("TempoTotal", 0.0)) - leader_time
-			_add_cell("+" + str(snapped(diff, 0.1)) + "s", text_color)
+			var diff := _get_driver_live_gap(d, leader)
+			_add_cell(_format_driver_live_gap(diff, leader_lap_duration), text_color)
 			
 		var last_t = float(d.get("LastLapTime", 999.0))
 		var last_str = engine.format_time_f1(last_t) if last_t < 900.0 else "--:--.---"
@@ -1353,11 +2075,17 @@ func _process(delta: float) -> void:
 		else:
 			engine.race_elapsed_time += 1.0
 			race_lap_elapsed += 1.0
+			race_grid_refresh_elapsed += 1.0
+			if race_grid_refresh_elapsed >= 30.0:
+				race_grid_refresh_elapsed = fposmod(race_grid_refresh_elapsed, 30.0)
+				race_grid_refresh_pending = true
 			if race_lap_duration <= 0.0:
 				race_lap_duration = engine._get_base_track_lap_time()
 			if race_lap_elapsed >= race_lap_duration and not engine.is_finished():
 				race_lap_elapsed -= race_lap_duration
 				var result := engine.process_lap()
+				race_grid_refresh_pending = true
+				_capture_retired_track_positions()
 				var leader_lap_time := 0.0
 				for driver in engine.race_drivers:
 					if str(driver.get("Status", "")) == "Na Pista":
@@ -1384,6 +2112,7 @@ func _process(delta: float) -> void:
 	if refresh_ui_immediately:
 		_update_simulation_button()
 		_update_ui()
+		_update_track_map_positions()
 		return
 
 	ui_refresh_elapsed += delta
@@ -1391,3 +2120,4 @@ func _process(delta: float) -> void:
 		ui_refresh_elapsed = 0.0
 		_update_simulation_button()
 		_update_ui()
+	_update_track_map_positions()
