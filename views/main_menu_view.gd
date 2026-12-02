@@ -230,9 +230,9 @@ func build_ui() -> void:
 	center.add_child(card)
 	
 	var footer = Label.new()
-	footer.text = "v1.0.4 • Apex F1 SimEngine"
+	footer.text = "v0.1.2 • Apex F1 SimEngine"
 	footer.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	footer.position = Vector2(-20, -35)
+	footer.position = Vector2(-152, -35)
 	footer.add_theme_font_size_override("font_size", 11)
 	footer.add_theme_color_override("font_color", Color("#475569"))
 	add_child(footer)
