@@ -1536,6 +1536,11 @@ func _on_btn_start_pressed() -> void:
 			simulation_tick_accumulator = 0.0
 			race_grid_refresh_pending = true
 			race_lap_duration = engine._get_base_track_lap_time()
+			if engine.current_lap == 0:
+				for driver in engine.race_drivers:
+					if str(driver.get("Status", "")) == "Na Pista":
+						driver["is_in_pit"] = false
+						driver["has_left_pits"] = true
 			for driver in engine.race_drivers:
 				if int(driver.get("grid_start_pos", 0)) == 1 \
 				and str(driver.get("Status", "")) == "Na Pista":
@@ -2076,8 +2081,8 @@ func _process(delta: float) -> void:
 			engine.race_elapsed_time += 1.0
 			race_lap_elapsed += 1.0
 			race_grid_refresh_elapsed += 1.0
-			if race_grid_refresh_elapsed >= 30.0:
-				race_grid_refresh_elapsed = fposmod(race_grid_refresh_elapsed, 30.0)
+			if race_grid_refresh_elapsed >= 15.0:
+				race_grid_refresh_elapsed = fposmod(race_grid_refresh_elapsed, 15.0)
 				race_grid_refresh_pending = true
 			if race_lap_duration <= 0.0:
 				race_lap_duration = engine._get_base_track_lap_time()

@@ -881,7 +881,7 @@ func process_lap() -> Dictionary:
 	_process_close_dnf_penalties()
 
 	# Executa os duelos roda a roda em carros com gap < 0.3s
-	if current_lap > 1:
+	if current_lap > 0:
 		_process_wheel_to_wheel_battles()
 
 	if accident_this_lap and safety_car_status == "NONE":
