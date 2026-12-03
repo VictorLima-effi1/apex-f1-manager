@@ -1,7 +1,7 @@
 extends RefCounted
 class_name RaceEngine
 
-const QUALI_START_GAP_SECONDS: float = 0.01
+const QUALI_START_GAP_SECONDS: float = 0.15
 const STARTING_GRID_GAP_SECONDS: float = 0.2
 
 var track: Dictionary
@@ -281,6 +281,11 @@ func setup_race(selected_track: Dictionary) -> void:
 			entry["stint_lap"] = 0
 			entry["pit_stops"] = 0
 			entry["map_pit_exit_lap"] = -1
+			entry["map_pit_lap"] = -1
+			entry["map_pit_started_at"] = -1.0
+			entry["map_pit_stop_duration"] = 0.0
+			entry["map_pit_lap_duration"] = 0.0
+			entry["map_pit_normal_lap_duration"] = 0.0
 			entry["track_limits"] = 0
 			entry["penalties"] = []
 			entry["grid_start_pos"] = 0
@@ -614,6 +619,7 @@ func process_lap() -> Dictionary:
 	current_lap += 1
 	var lap_events: Array = []
 	var lap_pit_events: Array = []
+	var pit_stop_log_events: Array[Dictionary] = []
 	var flag_at_lap_start := safety_car_status
 	
 	_process_weather_and_water_accumulation(lap_events)
@@ -649,6 +655,10 @@ func process_lap() -> Dictionary:
 		var pending_drive_through := _get_pending_drive_through(d)
 		if not pending_drive_through.is_empty() and current_lap < total_laps:
 			d["is_in_pit"] = true
+			d["map_pit_lap"] = current_lap
+			d["map_pit_started_at"] = race_elapsed_time
+			d["map_pit_stop_duration"] = 0.0
+			d["map_pit_normal_lap_duration"] = _get_driver_lap_duration_for_map(d, base_track_lap)
 			var drive_through_loss := float(track.get("pit_loss_time", randf_range(20.0, 25.0)))
 			match safety_car_status:
 				"SC":
@@ -666,6 +676,8 @@ func process_lap() -> Dictionary:
 				"YELLOW":
 					drive_through_lap_time *= 1.15
 			drive_through_lap_time += drive_through_loss
+			d["map_pit_lap_duration"] = drive_through_lap_time
+			d["map_pit_stop_duration"] = drive_through_loss
 			d["TempoTotal"] += drive_through_lap_time
 			d["LastLapTime"] = drive_through_lap_time
 			_process_driver_sectors(d, drive_through_lap_time - drive_through_loss)
@@ -737,6 +749,9 @@ func process_lap() -> Dictionary:
 			
 		if needs_pit:
 			d["is_in_pit"] = true
+			d["map_pit_lap"] = current_lap
+			d["map_pit_started_at"] = race_elapsed_time
+			d["map_pit_normal_lap_duration"] = _get_driver_lap_duration_for_map(d, base_track_lap)
 			d["pit_stops"] += 1
 			d["tire_wear"] = 100.0
 			d["stint_lap"] = 1
@@ -780,25 +795,21 @@ func process_lap() -> Dictionary:
 			# Penalidades de aderência e chuva aplicadas no pit lap base
 			var pit_lap_base: float = (base_track_lap + _calculate_tire_lap_delta(target_compound, 1)) * get_track_condition_lap_time_multiplier() * pit_lap_neutralization_multiplier
 			var lap_time: float = pit_lap_base + total_pit_time_loss + randf_range(-0.2, 0.2)
+			d["map_pit_stop_duration"] = total_pit_time_loss
+			d["map_pit_lap_duration"] = lap_time
 			
 			d["TempoTotal"] += lap_time
 			d["LastLapTime"] = lap_time
 			_process_driver_sectors(d, pit_lap_base)
 			
-			var reenter_pos = 1
-			for other in race_drivers:
-				if other["Status"] == "Na Pista" and other["TempoTotal"] < d["TempoTotal"]:
-					reenter_pos += 1
-					
-			pit_logs.append(_tr("RACE_LOG_PIT_STOP") % [
-				current_lap,
-				d["Nome"],
-				d["Equipe"],
-				str(snapped(base_stop_duration, 0.1)),
-				str(snapped(total_pit_time_loss, 0.1)),
-				reenter_pos,
-				pit_error_msg
-			])
+			pit_stop_log_events.append({
+				"lap": current_lap,
+				"driver": str(d["Nome"]),
+				"team": str(d["Equipe"]),
+				"stop_duration": str(snapped(base_stop_duration, 0.1)),
+				"pit_loss": str(snapped(total_pit_time_loss, 0.1)),
+				"error": pit_error_msg
+			})
 		else:
 			var team_name = str(d.get("Equipe", ""))
 			var team = Database._get_team_by_name(team_name)
@@ -951,6 +962,22 @@ func process_lap() -> Dictionary:
 			safety_car_status = "NONE"
 			incident_sector = 0
 			lap_events.append(_tr("RACE_EVENT_GREEN"))
+
+	for pit_event in pit_stop_log_events:
+		var reenter_pos := race_drivers.size()
+		for index in range(race_drivers.size()):
+			if str(race_drivers[index].get("Nome", "")) == str(pit_event["driver"]):
+				reenter_pos = index + 1
+				break
+		pit_logs.append(_tr("RACE_LOG_PIT_STOP") % [
+			int(pit_event["lap"]),
+			str(pit_event["driver"]),
+			str(pit_event["team"]),
+			str(pit_event["stop_duration"]),
+			str(pit_event["pit_loss"]),
+			reenter_pos,
+			str(pit_event["error"])
+		])
 
 	race_logs.append_array(lap_events)
 	pit_logs.append_array(lap_pit_events)
@@ -1426,6 +1453,12 @@ func _get_effective_driver_skill(driver_data: Dictionary, skill_name: String) ->
 	if has_temp_bonus:
 		return base_val + 2.0
 	return base_val
+
+func _get_driver_lap_duration_for_map(driver: Dictionary, fallback: float) -> float:
+	var duration := float(driver.get("LastLapTime", 0.0))
+	if duration <= 0.0 or duration >= 900.0:
+		duration = fallback
+	return maxf(1.0, duration)
 
 func request_manager_pit_stop(driver_name: String, tire_compound: String = "", driving_style: String = "") -> bool:
 	for driver in race_drivers:

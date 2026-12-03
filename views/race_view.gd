@@ -17,10 +17,14 @@ const DEFAULT_TRACK_MAP_TEAM_COLORS: Dictionary = {
 
 class TrackMapRenderer extends Control:
 	var track_points: PackedVector2Array = PackedVector2Array()
+	var screen_track_points: PackedVector2Array = PackedVector2Array()
+	var cached_control_size: Vector2 = Vector2.ZERO
 	var cumulative_distances: PackedFloat32Array = PackedFloat32Array()
 	var total_track_length: float = 0.0
 	var car_markers: Array[Dictionary] = []
 	var reference_points: Dictionary = {}
+	var has_blinking_markers: bool = false
+	var pit_markers_visible: bool = true
 
 	func set_track_points(points: PackedVector2Array) -> void:
 		track_points = points
@@ -30,30 +34,37 @@ class TrackMapRenderer extends Control:
 		for i in range(1, track_points.size()):
 			total_track_length += track_points[i - 1].distance_to(track_points[i])
 			cumulative_distances.append(total_track_length)
+		_refresh_screen_track_points()
 		queue_redraw()
 
 	func set_car_markers(markers: Array[Dictionary]) -> void:
 		car_markers = markers
+		has_blinking_markers = false
+		for marker in car_markers:
+			if bool(marker.get("is_in_pit", false)):
+				has_blinking_markers = true
+				break
 		queue_redraw()
+
+	func _process(_delta: float) -> void:
+		if not has_blinking_markers:
+			return
+		var should_show_pit_markers := fposmod(float(Time.get_ticks_msec()) / 1000.0 * 3.0, 1.0) < 0.5
+		if should_show_pit_markers != pit_markers_visible:
+			pit_markers_visible = should_show_pit_markers
+			queue_redraw()
 
 	func set_reference_points(points: Dictionary) -> void:
 		reference_points = points.duplicate()
 		queue_redraw()
 
-	func _get_track_point(progress: float) -> Vector2:
-		if track_points.is_empty() or total_track_length <= 0.0:
-			return Vector2.ZERO
-		var target_distance := fposmod(progress, 1.0) * total_track_length
-		for i in range(1, track_points.size()):
-			if target_distance <= cumulative_distances[i]:
-				var segment_length := cumulative_distances[i] - cumulative_distances[i - 1]
-				var segment_progress := 0.0
-				if segment_length > 0.0:
-					segment_progress = (target_distance - cumulative_distances[i - 1]) / segment_length
-				return track_points[i - 1].lerp(track_points[i], segment_progress)
-		return track_points[0]
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_RESIZED:
+			_refresh_screen_track_points()
 
-	func _draw() -> void:
+	func _refresh_screen_track_points() -> void:
+		screen_track_points = PackedVector2Array()
+		cached_control_size = size
 		if track_points.size() < 2 or size.x <= 0.0 or size.y <= 0.0:
 			return
 		var drawing_size := Vector2(size.x - 16.0, size.y - 16.0)
@@ -61,10 +72,38 @@ class TrackMapRenderer extends Control:
 		if scale_factor <= 0.0:
 			return
 		var offset := (size - Vector2(500.0, 500.0) * scale_factor) * 0.5
-		var screen_points := PackedVector2Array()
 		for point in track_points:
-			screen_points.append(offset + point * scale_factor)
-		draw_polyline(screen_points, Color.WHITE, 4.0, true)
+			screen_track_points.append(offset + point * scale_factor)
+
+	func _get_track_point(progress: float) -> Vector2:
+		if track_points.is_empty() or total_track_length <= 0.0:
+			return Vector2.ZERO
+		var target_distance := fposmod(progress, 1.0) * total_track_length
+		var lower := 1
+		var upper := cumulative_distances.size() - 1
+		while lower < upper:
+			var middle := floori(float(lower + upper) * 0.5)
+			if target_distance <= cumulative_distances[middle]:
+				upper = middle
+			else:
+				lower = middle + 1
+		var segment_length := cumulative_distances[lower] - cumulative_distances[lower - 1]
+		var segment_progress := 0.0
+		if segment_length > 0.0:
+			segment_progress = (target_distance - cumulative_distances[lower - 1]) / segment_length
+		return track_points[lower - 1].lerp(track_points[lower], segment_progress)
+
+	func _draw() -> void:
+		if track_points.size() < 2 or size.x <= 0.0 or size.y <= 0.0:
+			return
+		if cached_control_size != size or screen_track_points.size() != track_points.size():
+			_refresh_screen_track_points()
+		if screen_track_points.size() < 2:
+			return
+		var drawing_size := Vector2(size.x - 16.0, size.y - 16.0)
+		var scale_factor := minf(drawing_size.x, drawing_size.y) / 500.0
+		var offset := (size - Vector2(500.0, 500.0) * scale_factor) * 0.5
+		draw_polyline(screen_track_points, Color.WHITE, 4.0, true)
 
 		_draw_reference_point("start_finish", "S/F", Color("#facc15"), offset, scale_factor, true)
 		if Database.developer_debug_mode:
@@ -72,6 +111,8 @@ class TrackMapRenderer extends Control:
 			_draw_reference_point("pit_exit", "PIT OUT", Color("#34d399"), offset, scale_factor)
 
 		for marker in car_markers:
+			if bool(marker.get("is_in_pit", false)) and not pit_markers_visible:
+				continue
 			var progress := float(marker.get("progress", 0.0))
 			var marker_position := offset + _get_track_point(progress) * scale_factor
 			var marker_color_value: Variant = marker.get("color", Color("#94a3b8"))
@@ -79,9 +120,11 @@ class TrackMapRenderer extends Control:
 			if typeof(marker_color_value) == TYPE_COLOR:
 				marker_color = marker_color_value
 			var is_player_team := bool(marker.get("is_player_team", false))
-			var marker_radius := 6.8 if is_player_team else 6.0
+			var marker_scale := 0.5 if bool(marker.get("is_dnf", false)) else 1.0
+			var marker_radius := (6.8 if is_player_team else 6.0) * marker_scale
+			draw_circle(marker_position, marker_radius + marker_scale, Color("#f8fafc"))
 			draw_circle(marker_position, marker_radius, marker_color)
-			draw_arc(marker_position, marker_radius, 0.0, TAU, 20, Color("#0f172a"), 1.0, true)
+			draw_arc(marker_position, marker_radius, 0.0, TAU, 20, Color("#0f172a"), marker_scale, true)
 
 	func _draw_reference_point(key: String, label: String, color: Color, offset: Vector2, scale_factor: float, is_line: bool = false) -> void:
 		if not reference_points.has(key):
@@ -108,6 +151,7 @@ var track_map_renderer: TrackMapRenderer
 var track_map_team_colors: Dictionary = {}
 var retired_track_positions: Dictionary = {}
 var last_track_map_positions: Dictionary = {}
+var race_driver_map_pit_routes: Dictionary = {}
 
 @onready var top_title: Label
 @onready var weather_lbl: Label
@@ -176,11 +220,17 @@ var simulation_running: bool = false
 var simulation_tick_accumulator: float = 0.0
 var race_lap_elapsed: float = 0.0
 var race_lap_duration: float = 0.0
-var race_grid_refresh_elapsed: float = 0.0
 var race_grid_refresh_pending: bool = true
+var race_grid_driver_snapshots: Dictionary = {}
+var race_driver_next_crossing_times: Dictionary = {}
+var race_driver_live_times: Dictionary = {}
 var ui_refresh_elapsed: float = 0.0
 var race_finish_handled: bool = false
 var red_flag_window: Window
+var displayed_race_log_count: int = 0
+var displayed_pit_log_count: int = 0
+var displayed_penalty_log_count: int = 0
+var track_map_path_data: Dictionary = {}
 
 func _ready() -> void:
 	Database.process_due_user_team_upgrades()
@@ -209,6 +259,7 @@ func _ready() -> void:
 		race_lap_duration = engine._get_base_track_lap_time()
 
 	_build_track_map_team_colors()
+	track_map_path_data = _load_track_map_path_data()
 	build_ui()
 
 	_update_ui()
@@ -343,6 +394,7 @@ func build_ui() -> void:
 
 	track_map_panel = PanelContainer.new()
 	track_map_panel.custom_minimum_size.y = 235
+	track_map_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	track_map_panel.size_flags_vertical = Control.SIZE_SHRINK_END
 	var map_panel_style := StyleBoxFlat.new()
 	map_panel_style.bg_color = Color("#101317")
@@ -364,11 +416,11 @@ func build_ui() -> void:
 	map_vbox.add_child(map_title)
 
 	track_map_renderer = TrackMapRenderer.new()
-	track_map_renderer.custom_minimum_size.y = 200
-	track_map_renderer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	track_map_renderer.custom_minimum_size = Vector2(235, 200)
+	track_map_renderer.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	track_map_renderer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	var track_image_path := str(track_info.get("imagem", track_info.get("image", "")))
-	track_map_renderer.set_track_points(_load_svg_track_points(track_image_path))
+	track_map_renderer.set_track_points(_load_track_points(track_image_path))
 	var map_points: Dictionary = {
 		"start_finish": track_info.get("PontoLargada", 0.0),
 		"pit_entry": track_info.get("EntradaBox", -1.0),
@@ -436,22 +488,40 @@ func build_ui() -> void:
 	
 	_update_ui()
 
-func _load_svg_track_points(svg_path: String) -> PackedVector2Array:
-	if svg_path.is_empty() or not FileAccess.file_exists(svg_path):
-		push_error("Arquivo SVG da pista não encontrado: %s" % svg_path)
-		return PackedVector2Array()
-	var svg_file := FileAccess.open(svg_path, FileAccess.READ)
-	if svg_file == null:
-		push_error("Não foi possível ler o traçado da pista: %s" % svg_path)
-		return PackedVector2Array()
+func _load_track_map_path_data() -> Dictionary:
+	const TRACK_MAP_PATH_DATA_FILE := "res://data/track_map_paths.json"
+	if not FileAccess.file_exists(TRACK_MAP_PATH_DATA_FILE):
+		push_error("Arquivo com os traçados das pistas não encontrado: %s" % TRACK_MAP_PATH_DATA_FILE)
+		return {}
+	var path_file := FileAccess.open(TRACK_MAP_PATH_DATA_FILE, FileAccess.READ)
+	if path_file == null:
+		push_error("Não foi possível ler os traçados das pistas: %s" % TRACK_MAP_PATH_DATA_FILE)
+		return {}
+	var parsed_json := JSON.new()
+	var parse_error := parsed_json.parse(path_file.get_as_text())
+	if parse_error != OK or not parsed_json.data is Dictionary:
+		push_error("Arquivo de traçados das pistas inválido: %s" % parsed_json.get_error_message())
+		return {}
+	return parsed_json.data
 
-	var path_regex := RegEx.new()
-	path_regex.compile("<path[^>]*\\bd=\"([^\"]+)\"")
-	var path_match := path_regex.search(svg_file.get_as_text())
-	if path_match == null:
-		push_error("O SVG da pista não contém um traçado vetorial: %s" % svg_path)
+func _load_track_points(track_image_path: String) -> PackedVector2Array:
+	if track_image_path.is_empty():
+		push_error("Imagem da pista não configurada.")
 		return PackedVector2Array()
-	return _parse_svg_track_path(path_match.get_string(1))
+	var track_key := track_image_path.get_file().get_basename()
+	var path_data := str(track_map_path_data.get(track_key, ""))
+	if path_data.is_empty() and FileAccess.file_exists(track_image_path):
+		var svg_file := FileAccess.open(track_image_path, FileAccess.READ)
+		if svg_file != null:
+			var path_regex := RegEx.new()
+			path_regex.compile("<path[^>]*\\bd=\"([^\"]+)\"")
+			var path_match := path_regex.search(svg_file.get_as_text())
+			if path_match != null:
+				path_data = path_match.get_string(1)
+	if path_data.is_empty():
+		push_error("Traçado vetorial não encontrado para a pista: %s" % track_key)
+		return PackedVector2Array()
+	return _parse_svg_track_path(path_data)
 
 func _parse_svg_track_path(path_data: String) -> PackedVector2Array:
 	var token_regex := RegEx.new()
@@ -684,18 +754,43 @@ func _update_track_map_positions() -> void:
 					_calculate_track_progress(driver, leader_time, elapsed_seconds, lap_duration, index)
 				)
 			progress = float(retired_track_positions[driver_name])
-		elif engine.current_lap > 0 and bool(driver.get("is_in_pit", false)):
-			progress = _get_track_anchor("EntradaBox", _get_start_finish_progress())
-			last_track_map_positions[driver_name] = progress
-		elif engine.current_lap > 0 and int(driver.get("map_pit_exit_lap", -1)) == engine.current_lap:
-			var driver_lap_duration := float(driver.get("LastLapTime", lap_duration))
-			if driver_lap_duration <= 0.0 or driver_lap_duration >= 900.0:
-				driver_lap_duration = lap_duration
-			progress = fposmod(
-				_get_track_anchor("SaidaBox", _get_start_finish_progress())
-				+ _get_track_direction_sign() * clampf(elapsed_seconds / driver_lap_duration, 0.0, 1.0),
-				1.0
+		elif _has_driver_map_pit_route(driver):
+			var race_time := engine.race_elapsed_time + simulation_tick_accumulator
+			var pit_started_at := float(driver.get("map_pit_started_at", engine.race_elapsed_time))
+			if race_time < pit_started_at:
+				progress = _calculate_track_progress(driver, leader_time, elapsed_seconds, lap_duration, index)
+				last_track_map_positions[driver_name] = progress
+				marker_data.append({
+					"progress": progress,
+					"color": _get_driver_team_color(driver),
+					"is_player_team": _is_manager_team_driver(driver),
+					"is_dnf": false,
+					"is_in_pit": false
+				})
+				continue
+
+			var pit_elapsed := race_time - pit_started_at
+			var route := _get_driver_map_pit_route(
+				driver,
+				driver_name,
+				last_track_map_positions.get(
+					driver_name,
+					_calculate_track_progress(driver, leader_time, elapsed_seconds, lap_duration, index)
+				)
 			)
+			var race_progress := _calculate_track_progress(
+				driver,
+				leader_time,
+				elapsed_seconds,
+				lap_duration,
+				index
+			)
+			progress = _get_driver_map_progress_after_pit(
+				route,
+				pit_elapsed,
+				race_progress
+			)
+			race_driver_map_pit_routes[driver_name] = route
 			last_track_map_positions[driver_name] = progress
 		else:
 			progress = _calculate_track_progress(driver, leader_time, elapsed_seconds, lap_duration, index)
@@ -704,9 +799,110 @@ func _update_track_map_positions() -> void:
 		marker_data.append({
 			"progress": progress,
 			"color": _get_driver_team_color(driver),
-			"is_player_team": _is_manager_team_driver(driver)
+			"is_player_team": _is_manager_team_driver(driver),
+			"is_dnf": str(driver.get("Status", "")).begins_with("Abandonou"),
+			"is_in_pit": _is_driver_in_active_pit_stop(driver)
 		})
 	track_map_renderer.set_car_markers(marker_data)
+
+func _has_driver_map_pit_route(driver: Dictionary) -> bool:
+	var pit_lap := int(driver.get("map_pit_lap", -1))
+	if pit_lap < 0 or engine.current_lap < pit_lap:
+		return false
+	return float(driver.get("map_pit_started_at", -1.0)) >= 0.0 \
+		and float(driver.get("map_pit_lap_duration", 0.0)) > 0.0
+
+func _get_driver_map_pit_route(driver: Dictionary, driver_name: String, start_progress: float) -> Dictionary:
+	var pit_lap := int(driver.get("map_pit_lap", -1))
+	var existing_route: Dictionary = race_driver_map_pit_routes.get(driver_name, {})
+	if int(existing_route.get("lap", -1)) == pit_lap:
+		return existing_route
+
+	var direction_sign := _get_track_direction_sign()
+	var entry_progress := _get_track_anchor("EntradaBox", _get_start_finish_progress())
+	var exit_progress := _get_track_anchor("SaidaBox", _get_start_finish_progress())
+	var start_to_entry := fposmod((entry_progress - start_progress) * direction_sign, 1.0)
+	var track_lap_duration := engine._get_base_track_lap_time()
+	var normal_lap_duration := float(driver.get("map_pit_normal_lap_duration", track_lap_duration))
+	if normal_lap_duration <= 0.0 or normal_lap_duration >= 900.0:
+		normal_lap_duration = track_lap_duration
+	var entry_duration := start_to_entry * track_lap_duration
+	var stop_duration := float(driver.get("map_pit_stop_duration", 0.0))
+	var route := {
+		"lap": pit_lap,
+		"start_progress": fposmod(start_progress, 1.0),
+		"entry_progress": entry_progress,
+		"exit_progress": exit_progress,
+		"entry_fraction": start_to_entry,
+		"entry_duration": entry_duration,
+		"stop_duration": stop_duration,
+		"route_duration": entry_duration + stop_duration,
+		"normal_lap_duration": maxf(1.0, normal_lap_duration)
+	}
+	race_driver_map_pit_routes[driver_name] = route
+	return route
+
+func _get_driver_map_pit_progress(route: Dictionary, elapsed: float) -> float:
+	var direction_sign := _get_track_direction_sign()
+	var entry_duration := float(route.get("entry_duration", 0.0))
+	var stop_duration := float(route.get("stop_duration", 0.0))
+	if elapsed < entry_duration and entry_duration > 0.0:
+		var entry_fraction := float(route.get("entry_fraction", 0.0))
+		return fposmod(
+			float(route.get("start_progress", 0.0))
+			+ direction_sign * entry_fraction * elapsed / entry_duration,
+			1.0
+		)
+	if elapsed < entry_duration + stop_duration and stop_duration > 0.0:
+		var pit_lane_fraction := fposmod(
+			(
+				float(route.get("exit_progress", _get_start_finish_progress()))
+				- float(route.get("entry_progress", _get_start_finish_progress()))
+			) * direction_sign,
+			1.0
+		)
+		var pit_lane_progress := clampf((elapsed - entry_duration) / stop_duration, 0.0, 1.0)
+		return fposmod(
+			float(route.get("entry_progress", _get_start_finish_progress()))
+			+ direction_sign * pit_lane_fraction * pit_lane_progress,
+			1.0
+		)
+
+	var post_pit_elapsed := maxf(0.0, elapsed - entry_duration - stop_duration)
+	var normal_lap_duration := maxf(1.0, float(route.get("normal_lap_duration", 1.0)))
+	return fposmod(
+		float(route.get("exit_progress", _get_start_finish_progress()))
+		+ direction_sign * post_pit_elapsed / normal_lap_duration,
+		1.0
+	)
+
+func _get_driver_map_progress_after_pit(route: Dictionary, elapsed: float, race_progress: float) -> float:
+	var route_progress := _get_driver_map_pit_progress(route, elapsed)
+	if elapsed <= float(route.get("route_duration", 0.0)):
+		return route_progress
+	if not route.has("handoff_offset"):
+		route["handoff_offset"] = fposmod(route_progress - race_progress, 1.0)
+	return fposmod(race_progress + float(route["handoff_offset"]), 1.0)
+
+func _is_driver_in_active_pit_stop(driver: Dictionary) -> bool:
+	var pit_started_at := float(driver.get("map_pit_started_at", -1.0))
+	if pit_started_at < 0.0 or not _has_driver_map_pit_route(driver):
+		return false
+	var pit_elapsed := engine.race_elapsed_time + simulation_tick_accumulator - pit_started_at
+	if pit_elapsed < 0.0:
+		return false
+	var driver_name := str(driver.get("Nome", ""))
+	var route: Dictionary = race_driver_map_pit_routes.get(driver_name, {})
+	if route.is_empty():
+		route = _get_driver_map_pit_route(
+			driver,
+			driver_name,
+			last_track_map_positions.get(driver_name, _get_start_finish_progress())
+		)
+	var entry_duration := float(route.get("entry_duration", 0.0))
+	var stop_duration := float(route.get("stop_duration", 0.0))
+	return pit_elapsed >= entry_duration \
+		and pit_elapsed < entry_duration + stop_duration
 
 func _update_qualifying_track_map_positions() -> void:
 	var marker_data: Array[Dictionary] = []
@@ -714,12 +910,6 @@ func _update_qualifying_track_map_positions() -> void:
 	for driver in engine.active_quali_drivers:
 		var quali_state := str(driver.get("quali_state", "Box"))
 		if quali_state == "Box":
-			if bool(driver.get("is_in_pit", false)) and bool(driver.get("has_left_pits", false)):
-				marker_data.append({
-					"progress": _get_track_anchor("EntradaBox", _get_start_finish_progress()),
-					"color": _get_driver_team_color(driver),
-					"is_player_team": _is_manager_team_driver(driver)
-				})
 			continue
 		if quali_state not in ["Em pista", "Hot Lap", "Em Entrada"]:
 			continue
@@ -750,7 +940,9 @@ func _update_qualifying_track_map_positions() -> void:
 		marker_data.append({
 			"progress": progress,
 			"color": _get_driver_team_color(driver),
-			"is_player_team": _is_manager_team_driver(driver)
+			"is_player_team": _is_manager_team_driver(driver),
+			"is_in_pit": false,
+			"is_dnf": false
 		})
 	track_map_renderer.set_car_markers(marker_data)
 
@@ -777,14 +969,58 @@ func _get_driver_lap_duration(driver: Dictionary, fallback: float) -> float:
 	return maxf(1.0, duration)
 
 func _get_driver_live_race_time(driver: Dictionary) -> float:
-	var race_time := float(driver.get("TempoTotal", 0.0))
-	if engine.is_race_running and not engine.is_finished() and race_lap_elapsed > 0.0:
-		var driver_lap_duration := _get_driver_lap_duration(driver, race_lap_duration)
-		race_time += race_lap_elapsed * (1.0 - race_lap_duration / driver_lap_duration)
+	var driver_name := str(driver.get("Nome", ""))
+	var race_time := float(race_driver_live_times.get(driver_name, driver.get("TempoTotal", 0.0)))
+	if engine.is_race_running and not engine.is_finished() and simulation_tick_accumulator > 0.0:
+		var snapshot: Dictionary = race_grid_driver_snapshots.get(driver_name, driver)
+		var driver_lap_duration := _get_driver_lap_duration(snapshot, race_lap_duration)
+		race_time += simulation_tick_accumulator * driver_lap_duration / maxf(1.0, race_lap_duration)
 	return race_time
 
 func _get_driver_live_gap(driver: Dictionary, leader: Dictionary) -> float:
 	return _get_driver_live_race_time(driver) - _get_driver_live_race_time(leader)
+
+func _advance_race_driver_live_times() -> void:
+	for driver in engine.race_drivers:
+		if str(driver.get("Status", "")) != "Na Pista":
+			continue
+		var driver_name := str(driver.get("Nome", ""))
+		var snapshot: Dictionary = race_grid_driver_snapshots.get(driver_name, driver)
+		var driver_lap_duration := _get_driver_lap_duration(snapshot, race_lap_duration)
+		var live_time := float(race_driver_live_times.get(
+			driver_name,
+			driver.get("TempoTotal", 0.0)
+		))
+		race_driver_live_times[driver_name] = live_time \
+			+ driver_lap_duration / maxf(1.0, race_lap_duration)
+
+func _initialize_race_grid_driver_snapshots() -> void:
+	race_grid_driver_snapshots.clear()
+	race_driver_next_crossing_times.clear()
+	race_driver_live_times.clear()
+	for driver in engine.race_drivers:
+		var driver_name := str(driver.get("Nome", ""))
+		race_grid_driver_snapshots[driver_name] = driver.duplicate(true)
+		race_driver_live_times[driver_name] = float(driver.get("TempoTotal", 0.0))
+		var grid_gap := float(maxi(0, int(driver.get("grid_start_pos", 1)) - 1)) \
+			* RaceEngine.STARTING_GRID_GAP_SECONDS
+		race_driver_next_crossing_times[driver_name] = engine.race_elapsed_time \
+			+ _get_driver_lap_duration(driver, race_lap_duration) + grid_gap
+
+func _refresh_race_grid_driver_snapshots() -> void:
+	if race_driver_next_crossing_times.is_empty():
+		_initialize_race_grid_driver_snapshots()
+	for driver in engine.race_drivers:
+		var driver_name := str(driver.get("Nome", ""))
+		var next_crossing := float(race_driver_next_crossing_times.get(driver_name, INF))
+		if engine.race_elapsed_time + 0.0001 < next_crossing:
+			continue
+		race_grid_driver_snapshots[driver_name] = driver.duplicate(true)
+		if str(driver.get("Status", "")) != "Na Pista":
+			race_driver_next_crossing_times.erase(driver_name)
+			continue
+		race_driver_next_crossing_times[driver_name] = next_crossing \
+			+ _get_driver_lap_duration(driver, race_lap_duration)
 
 func _format_driver_live_gap(gap: float, leader_lap_duration: float) -> String:
 	var laps_behind := int(floor(gap / maxf(1.0, leader_lap_duration)))
@@ -1204,6 +1440,8 @@ func _get_driver_quali_status(driver_idx: int) -> String:
 			var d_n = str(d.get("Nome", d.get("nome", "")))
 			if d_n == driver_name:
 				if engine.is_quali_done():
+					if _is_driver_in_active_pit_stop(d):
+						return "Nos boxes"
 					if engine.current_lap == 0 and bool(d.get("is_in_pit", false)):
 						return "Nos boxes"
 					return str(d.get("Status", "Na Pista"))
@@ -1224,6 +1462,8 @@ func _get_driver_status(driver: Dictionary) -> String:
 	if engine == null:
 		return "Box"
 	if engine.is_quali_done():
+		if _is_driver_in_active_pit_stop(driver):
+			return "Nos boxes"
 		if engine.current_lap == 0 and bool(driver.get("is_in_pit", false)):
 			return "Nos boxes"
 		return str(driver.get("Status", "Na Pista"))
@@ -1505,6 +1745,11 @@ func _skip_to_end_of_session() -> void:
 				await get_tree().process_frame
 		simulation_tick_accumulator = 0.0
 		race_lap_elapsed = 0.0
+		for driver in engine.race_drivers:
+			var driver_name := str(driver.get("Nome", ""))
+			race_grid_driver_snapshots[driver_name] = driver.duplicate(true)
+			race_driver_live_times[driver_name] = float(driver.get("TempoTotal", 0.0))
+		race_driver_next_crossing_times.clear()
 		race_grid_refresh_pending = true
 		_update_simulation_button()
 		_update_ui()
@@ -1532,7 +1777,6 @@ func _on_btn_start_pressed() -> void:
 	if simulation_running and engine != null and engine.is_quali_done():
 		if not engine.is_race_running:
 			race_lap_elapsed = 0.0
-			race_grid_refresh_elapsed = 0.0
 			simulation_tick_accumulator = 0.0
 			race_grid_refresh_pending = true
 			race_lap_duration = engine._get_base_track_lap_time()
@@ -1546,6 +1790,8 @@ func _on_btn_start_pressed() -> void:
 				and str(driver.get("Status", "")) == "Na Pista":
 					race_lap_duration = _get_driver_lap_duration(driver, race_lap_duration)
 					break
+		if race_driver_next_crossing_times.is_empty():
+			_initialize_race_grid_driver_snapshots()
 		engine.is_race_running = true
 	_update_simulation_button()
 
@@ -1691,20 +1937,24 @@ func _update_ui() -> void:
 			_render_race_grid()
 			race_grid_refresh_pending = false
 		
-	log_text_node.clear()
 	if "race_logs" in engine:
-		for entry in engine.race_logs:
-			log_text_node.append_text(entry + "\n")
-		
-	pit_log_text_node.clear()
+		displayed_race_log_count = _append_new_log_entries(
+			log_text_node,
+			engine.race_logs,
+			displayed_race_log_count
+		)
 	if "pit_logs" in engine:
-		for pit_entry in engine.pit_logs:
-			pit_log_text_node.append_text(pit_entry + "\n")
-
-	penalty_log_text_node.clear()
+		displayed_pit_log_count = _append_new_log_entries(
+			pit_log_text_node,
+			engine.pit_logs,
+			displayed_pit_log_count
+		)
 	if "penalty_logs" in engine:
-		for penalty_entry in engine.penalty_logs:
-			penalty_log_text_node.append_text(penalty_entry + "\n")
+		displayed_penalty_log_count = _append_new_log_entries(
+			penalty_log_text_node,
+			engine.penalty_logs,
+			displayed_penalty_log_count
+		)
 
 	var is_mgr = true
 	if "game_mode" in Database:
@@ -1728,6 +1978,14 @@ func _update_ui() -> void:
 				panel.set_meta("manager_pre_race_session", pre_race_session)
 		_update_manager_quali_ui_state()
 	_update_simulation_button()
+
+func _append_new_log_entries(label: RichTextLabel, entries: Array, displayed_count: int) -> int:
+	if entries.size() < displayed_count:
+		label.clear()
+		displayed_count = 0
+	for index in range(displayed_count, entries.size()):
+		label.append_text(str(entries[index]) + "\n")
+	return entries.size()
 
 func _update_safety_banner() -> void:
 	if not is_instance_valid(banner_container) or not is_instance_valid(banner_label) or engine == null:
@@ -1897,9 +2155,14 @@ func _render_race_grid() -> void:
 		return _get_driver_live_gap(a, leader) < _get_driver_live_gap(b, leader)
 	)
 
-	for d in display_drivers:
-		var is_pit = d.get("is_in_pit", false)
-		var driver_status = str(d.get("Status", "Na Pista"))
+	for live_driver in display_drivers:
+		var driver_name := str(live_driver.get("Nome", ""))
+		var d: Dictionary = race_grid_driver_snapshots.get(
+			driver_name,
+			live_driver
+		)
+		var is_pit := _is_driver_in_active_pit_stop(live_driver)
+		var driver_status = str(live_driver.get("Status", d.get("Status", "Na Pista")))
 		
 		var text_color = Color("#ffffff")
 		if is_pit:
@@ -1938,11 +2201,13 @@ func _render_race_grid() -> void:
 		elif pos == 1:
 			_add_cell(Database.tr_text("RACE_LEADER"), Color("#22c55e"))
 		else:
-			var diff := _get_driver_live_gap(d, leader)
+			var diff := _get_driver_live_gap(live_driver, leader)
 			_add_cell(_format_driver_live_gap(diff, leader_lap_duration), text_color)
 			
 		var last_t = float(d.get("LastLapTime", 999.0))
-		var last_str = engine.format_time_f1(last_t) if last_t < 900.0 else "--:--.---"
+		var last_str := "--:--.---"
+		if engine.current_lap > 0 and last_t < 900.0:
+			last_str = engine.format_time_f1(last_t)
 		_add_cell(last_str, text_color)
 		
 		var start_pos = int(d.get("grid_start_pos", pos))
@@ -2080,10 +2345,8 @@ func _process(delta: float) -> void:
 		else:
 			engine.race_elapsed_time += 1.0
 			race_lap_elapsed += 1.0
-			race_grid_refresh_elapsed += 1.0
-			if race_grid_refresh_elapsed >= 15.0:
-				race_grid_refresh_elapsed = fposmod(race_grid_refresh_elapsed, 15.0)
-				race_grid_refresh_pending = true
+			race_grid_refresh_pending = true
+			_advance_race_driver_live_times()
 			if race_lap_duration <= 0.0:
 				race_lap_duration = engine._get_base_track_lap_time()
 			if race_lap_elapsed >= race_lap_duration and not engine.is_finished():
@@ -2108,6 +2371,7 @@ func _process(delta: float) -> void:
 				elif result.get("awaiting_manager_pit", false):
 					simulation_running = false
 					refresh_ui_immediately = true
+			_refresh_race_grid_driver_snapshots()
 
 		if engine.is_finished():
 			simulation_running = false
