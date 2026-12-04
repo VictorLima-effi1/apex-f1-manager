@@ -1,7 +1,8 @@
 extends RefCounted
 class_name RaceEngine
 
-const QUALI_START_GAP_SECONDS: float = 0.15
+const QUALI_RELEASE_COOLDOWN_MIN_SECONDS: float = 2.0
+const QUALI_RELEASE_COOLDOWN_MAX_SECONDS: float = 4.0
 const STARTING_GRID_GAP_SECONDS: float = 0.2
 
 var track: Dictionary
@@ -36,6 +37,7 @@ var pending_weather_change: String = "NONE"
 
 var quali_phase: String = "Q1"
 var quali_time_elapsed: float = 0.0
+var quali_next_release_at: float = 0.0
 var quali_durations: Dictionary = {"Q1": 1080.0, "Q2": 900.0, "Q3": 720.0}
 var quali_checker_flag: bool = false
 
@@ -77,6 +79,7 @@ func serialize_state() -> Dictionary:
 		"pending_weather_change": pending_weather_change,
 		"quali_phase": quali_phase,
 		"quali_time_elapsed": quali_time_elapsed,
+		"quali_next_release_at": quali_next_release_at,
 		"quali_durations": quali_durations,
 		"quali_checker_flag": quali_checker_flag,
 		"safety_car_status": safety_car_status,
@@ -117,6 +120,7 @@ func restore_state(state: Dictionary) -> void:
 	pending_weather_change = str(state.get("pending_weather_change", "NONE"))
 	quali_phase = str(state.get("quali_phase", "FINISHED"))
 	quali_time_elapsed = float(state.get("quali_time_elapsed", 0.0))
+	quali_next_release_at = float(state.get("quali_next_release_at", quali_time_elapsed))
 	quali_durations = state.get("quali_durations", quali_durations).duplicate(true)
 	quali_checker_flag = bool(state.get("quali_checker_flag", false))
 	safety_car_status = str(state.get("safety_car_status", "NONE"))
@@ -301,10 +305,41 @@ func setup_race(selected_track: Dictionary) -> void:
 	_queue_quali_drivers_for_phase()
 
 func _queue_quali_drivers_for_phase() -> void:
+	quali_next_release_at = quali_time_elapsed
 	for index in range(active_quali_drivers.size()):
 		var driver: Dictionary = active_quali_drivers[index]
-		driver["quali_queue_pending"] = true
-		driver["quali_release_at"] = quali_time_elapsed + float(index) * QUALI_START_GAP_SECONDS
+		driver["quali_queue_pending"] = not bool(driver.get("manager_controlled", false))
+		if bool(driver.get("manager_controlled", false)):
+			driver.erase("quali_release_at")
+			driver.erase("quali_requested_tire")
+			driver.erase("quali_requested_pace")
+			continue
+		driver["quali_release_at"] = quali_next_release_at
+		quali_next_release_at += randf_range(
+			QUALI_RELEASE_COOLDOWN_MIN_SECONDS,
+			QUALI_RELEASE_COOLDOWN_MAX_SECONDS
+		)
+
+func request_quali_driver_release(driver: Dictionary, tire_compound: String, driving_style: String) -> bool:
+	if str(driver.get("quali_state", "Box")) != "Box" \
+	or bool(driver.get("quali_queue_pending", false)) \
+	or not bool(driver.get("quali_retry_allowed", true)) \
+	or quali_checker_flag \
+	or float(driver.get("timer_state", 0.0)) > 0.0:
+		return false
+	var current_limit := float(quali_durations.get(quali_phase, 1080.0))
+	var release_at := maxf(quali_time_elapsed, quali_next_release_at)
+	if release_at >= current_limit:
+		return false
+	driver["quali_requested_tire"] = _canonical_tire_compound(tire_compound)
+	driver["quali_requested_pace"] = driving_style
+	driver["quali_queue_pending"] = true
+	driver["quali_release_at"] = release_at
+	quali_next_release_at = release_at + randf_range(
+		QUALI_RELEASE_COOLDOWN_MIN_SECONDS,
+		QUALI_RELEASE_COOLDOWN_MAX_SECONDS
+	)
+	return true
 
 func _reset_session_sectors_for_race() -> void:
 	session_best_sectors = {"s1": 999.0, "s2": 999.0, "s3": 999.0}
@@ -752,6 +787,8 @@ func process_lap() -> Dictionary:
 			d["map_pit_lap"] = current_lap
 			d["map_pit_started_at"] = race_elapsed_time
 			d["map_pit_normal_lap_duration"] = _get_driver_lap_duration_for_map(d, base_track_lap)
+			d["map_pit_previous_tire_compound"] = str(d.get("tire_compound", compound))
+			d["map_pit_previous_tire_wear"] = float(d.get("tire_wear", 100.0))
 			d["pit_stops"] += 1
 			d["tire_wear"] = 100.0
 			d["stint_lap"] = 1
@@ -1192,6 +1229,7 @@ func process_quali_tick(delta: float) -> void:
 		race_logs.append_array(condition_events)
 		track_condition_time_accumulator -= 90.0
 	var current_limit = quali_durations.get(quali_phase, 1080.0)
+	_accumulate_quali_traffic(delta)
 	
 	if quali_time_elapsed >= current_limit and not quali_checker_flag:
 		quali_checker_flag = true
@@ -1208,12 +1246,22 @@ func process_quali_tick(delta: float) -> void:
 	for d in active_quali_drivers:
 		var st = str(d.get("quali_state", "Box"))
 		if st == "Box":
-			if bool(d.get("manager_controlled", false)):
-				if not bool(d.get("quali_queue_pending", false)):
-					d["timer_state"] = maxf(0.0, float(d.get("timer_state", 0.0)) - delta)
-				continue
+			var is_manager_driver := bool(d.get("manager_controlled", false))
 			if quali_checker_flag or not bool(d.get("quali_retry_allowed", true)):
 				continue
+			if is_manager_driver and not bool(d.get("quali_queue_pending", false)):
+				d["timer_state"] = maxf(0.0, float(d.get("timer_state", 0.0)) - delta)
+				continue
+			if not is_manager_driver and not bool(d.get("quali_queue_pending", false)):
+				d["timer_state"] = float(d.get("timer_state", 0.0)) - delta
+				if float(d["timer_state"]) > 0.0:
+					continue
+				d["quali_queue_pending"] = true
+				d["quali_release_at"] = maxf(tick_start_time, quali_next_release_at)
+				quali_next_release_at = float(d["quali_release_at"]) + randf_range(
+					QUALI_RELEASE_COOLDOWN_MIN_SECONDS,
+					QUALI_RELEASE_COOLDOWN_MAX_SECONDS
+				)
 			var progress_delta := delta
 			if bool(d.get("quali_queue_pending", false)):
 				var release_at := float(d.get("quali_release_at", tick_start_time))
@@ -1228,7 +1276,13 @@ func process_quali_tick(delta: float) -> void:
 				progress_delta = maxf(0.0, -float(d["timer_state"]))
 
 			d["quali_state"] = "Em pista"
-			d["tire_compound"] = _get_ideal_compound_for_water(water_level)
+			d["tire_compound"] = str(d.get(
+				"quali_requested_tire",
+				_get_ideal_compound_for_water(water_level)
+			))
+			d["estilo"] = str(d.get("quali_requested_pace", d.get("estilo", "Normal")))
+			d.erase("quali_requested_tire")
+			d.erase("quali_requested_pace")
 			d["is_in_pit"] = false
 			d["has_left_pits"] = true
 			d["progress"] = progress_delta
@@ -1254,11 +1308,14 @@ func process_quali_tick(delta: float) -> void:
 				d["map_progress_origin"] = float(d["progress"])
 				d["pending_lap_time"] = _calculate_simulated_lap_time(d)
 				d["quali_lap_duration"] = d["pending_lap_time"]
+				d["quali_traffic_delay"] = 0.0
 			elif st == "Hot Lap":
 				# Simula o tempo de volta com base no OVR e no Power Index
 				var lap_time = float(d.get("pending_lap_time", 0.0))
 				if lap_time <= 0.0:
 					lap_time = _calculate_simulated_lap_time(d)
+				lap_time += float(d.get("quali_traffic_delay", 0.0))
+				d["quali_traffic_delay"] = 0.0
 				record_driver_quali_lap(d, lap_time)
 				_process_driver_sectors(d, lap_time)
 				
@@ -1289,6 +1346,59 @@ func process_quali_tick(delta: float) -> void:
 				break
 		if drivers_finished_lap:
 			_advance_quali_session()
+
+func _accumulate_quali_traffic(delta: float) -> void:
+	if delta <= 0.0:
+		return
+	var hot_lap_drivers: Array = []
+	var slow_drivers: Array = []
+	for driver in active_quali_drivers:
+		var state := str(driver.get("quali_state", "Box"))
+		if state == "Hot Lap":
+			hot_lap_drivers.append(driver)
+		elif state in ["Em pista", "Em Entrada"]:
+			slow_drivers.append(driver)
+	for hot_driver in hot_lap_drivers:
+		var hot_progress := _get_quali_traffic_progress(hot_driver)
+		for slow_driver in slow_drivers:
+			if str(hot_driver.get("Nome", "")) == str(slow_driver.get("Nome", "")):
+				continue
+			var distance_ahead := fposmod(
+				(_get_quali_traffic_progress(slow_driver) - hot_progress) * _get_track_direction_sign(),
+				1.0
+			)
+			var distance_seconds := distance_ahead * _get_base_track_lap_time()
+			if distance_seconds <= 0.01 or distance_seconds > 1.0:
+				continue
+			var traffic_multiplier := maxf(0.0, float(track.get("traffic_penalty_multiplier", 1.0)))
+			var traffic_delay := randf_range(0.05, 0.1) * delta * traffic_multiplier
+			hot_driver["quali_traffic_delay"] = float(
+				hot_driver.get("quali_traffic_delay", 0.0)
+			) + traffic_delay
+			break
+
+func _get_quali_traffic_progress(driver: Dictionary) -> float:
+	var state := str(driver.get("quali_state", "Box"))
+	var lap_duration := maxf(
+		1.0,
+		float(driver.get("quali_lap_duration", _get_base_track_lap_time()))
+	)
+	var fraction := clampf(float(driver.get("progress", 0.0)) / lap_duration, 0.0, 1.0)
+	var start_finish := fposmod(float(track.get("PontoLargada", 0.0)), 1.0)
+	var direction_sign := _get_track_direction_sign()
+	var start_progress := start_finish
+	var segment_fraction := 1.0
+	if state == "Em pista":
+		start_progress = fposmod(float(track.get("SaidaBox", start_finish)), 1.0)
+		segment_fraction = fposmod((start_finish - start_progress) * direction_sign, 1.0)
+	elif state == "Em Entrada":
+		var entry_progress := float(track.get("EntradaBox", -1.0))
+		if entry_progress >= 0.0:
+			segment_fraction = fposmod((entry_progress - start_finish) * direction_sign, 1.0)
+	return fposmod(start_progress + direction_sign * segment_fraction * fraction, 1.0)
+
+func _get_track_direction_sign() -> float:
+	return -1.0 if bool(track.get("SentidoInverso", false)) else 1.0
 
 # Calcula o tempo de volta em segundos de forma coerente com o desempenho do carro
 func _calculate_simulated_lap_time(driver_dict: Dictionary) -> float:

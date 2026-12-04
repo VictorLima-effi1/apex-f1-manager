@@ -28,7 +28,7 @@ func test_post_pit_handoff_preserves_position_and_normal_speed() -> void:
 	var route_duration := float(route["route_duration"])
 	var normal_lap_duration := float(route["normal_lap_duration"])
 	var elapsed := route_duration + 0.25
-	var race_progress := 0.34
+	var race_progress := race_view._get_driver_map_pit_progress(route, elapsed)
 	var exit_position := race_view._get_driver_map_pit_progress(route, route_duration)
 	var one_second_after_exit := race_view._get_driver_map_pit_progress(route, route_duration + 1.0)
 	assert_true(
@@ -54,11 +54,11 @@ func test_post_pit_handoff_preserves_position_and_normal_speed() -> void:
 	var next_position := race_view._get_driver_map_progress_after_pit(
 		route,
 		elapsed + 1.0,
-		race_progress + 0.01
+		race_progress + 1.0 / normal_lap_duration
 	)
 	assert_true(
-		absf(fposmod(next_position - first_position + 0.5, 1.0) - 0.51) < 0.0001,
-		"After handoff, map position should follow the live race progress"
+		absf(fposmod(next_position - first_position, 1.0) - 1.0 / normal_lap_duration) < 0.0001,
+		"After pit service, map position should remain synchronized with live race progress"
 	)
 
 func test_pit_status_clears_after_service_and_pit_lap() -> void:
