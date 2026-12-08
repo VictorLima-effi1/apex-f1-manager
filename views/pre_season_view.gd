@@ -45,8 +45,6 @@ var selected_chassis: Dictionary = {}
 var active_modal_window: Window
 
 # Animação do Background
-var time_passed: float = 0.0
-
 # Dados da Sessão de Testes
 var testing_day: int = 1
 var max_testing_days: int = 3
@@ -74,6 +72,7 @@ var team_build_cost_recorded: bool = false
 func _ready() -> void:
 	is_manager_offseason = Database.game_mode == "manager" and Database.current_session == "manager_offseason"
 	if is_manager_offseason:
+		MusicManager.play_dashboard_music()
 		current_step = 0
 		offseason_original_team_name = str(Database.user_team.get("nome", Database.user_team.get("Nome", team_name)))
 		team_name = offseason_original_team_name
@@ -131,24 +130,6 @@ func _ready() -> void:
 	
 	_build_ui_container()
 	_render_current_step()
-
-func _draw() -> void:
-	var screen_size = get_viewport_rect().size
-	draw_rect(Rect2(Vector2.ZERO, screen_size), Color("#0b0e14"))
-	
-	var cols = 18
-	var rows = 12
-	var cell_w = screen_size.x / cols
-	var cell_h = screen_size.y / rows
-	
-	for r in range(rows + 2):
-		for c in range(cols + 2):
-			if (r + c) % 2 == 0:
-				var wave_offset_x = sin(time_passed + r * 0.3 + c * 0.2) * 20.0
-				var wave_offset_y = cos(time_passed * 0.8 + c * 0.3) * 15.0
-				var pos = Vector2(c * cell_w + wave_offset_x - 30, r * cell_h + wave_offset_y - 30)
-				var alpha = 0.03 + (sin(time_passed + c * 0.4) * 0.015)
-				draw_rect(Rect2(pos, Vector2(cell_w * 0.85, cell_h * 0.85)), Color(1, 1, 1, alpha))
 
 func _build_ui_container() -> void:
 	for c in get_children():
@@ -990,6 +971,7 @@ func _build_team_creation_step() -> void:
 	btn_confirm.pressed.connect(func():
 		_recalculate_budget()
 		_save_team_to_database()
+		MusicManager.play_dashboard_music()
 		
 		driver_configs = [
 			{"pneu": "Médio (C4)", "stint": "Ritmo de Corrida", "on_track": true, "wear": 100.0},
@@ -1007,6 +989,7 @@ func _build_team_creation_step() -> void:
 	btn_back.custom_minimum_size = Vector2(180, 52)
 	btn_back.add_theme_font_size_override("font_size", 18)
 	btn_back.pressed.connect(func():
+		MusicManager.play_main_menu_music()
 		current_step = 1 if is_existing_team_mode else -1
 		_render_current_step()
 	)
@@ -2765,8 +2748,12 @@ func _rebuild_driver_control_boxes() -> void:
 		btn_act.text = Database.tr_text("RACE_RECALL") if is_on_track else Database.tr_text("RACE_SEND_OUT")
 		btn_act.custom_minimum_size.x = 130
 		btn_act.add_theme_font_size_override("font_size", 12)
+		if is_on_track:
+			MusicManager.set_pit_stop_button(btn_act)
 		
 		btn_act.pressed.connect(func():
+			if is_on_track:
+				MusicManager.play_pit_stop_sound()
 			driver_configs[idx]["on_track"] = not is_on_track
 			
 			for item in test_grid_data:
@@ -3301,9 +3288,6 @@ func _cancel_sponsor_contract(sponsor: Dictionary, parent_modal: Window) -> void
 	_open_sponsors_selection_modal()
 
 func _process(delta: float) -> void:
-	time_passed += delta
-	queue_redraw()
-	
 	if current_step == 3 and not is_time_paused and session_time_left > 0.0:
 		var simulated_delta = delta * time_speed
 		session_time_left = max(0.0, session_time_left - simulated_delta)

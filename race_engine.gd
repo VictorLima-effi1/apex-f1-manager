@@ -608,11 +608,7 @@ func _initialize_driver_race_strategy(driver: Dictionary, start_pos: int) -> voi
 
 func process_lap() -> Dictionary:
 	if current_lap >= total_laps:
-		race_logs.append_array(_disqualify_finishers_without_pit_stops())
-		_sort_race_drivers()
-		is_race_finished = true
-		is_race_running = false
-		return {"finished": true}
+		return {"finished": is_race_finished, "awaiting_finishers": not is_race_finished}
 		
 	if pending_red_flag_modal:
 		return {"finished": false, "red_flag": true}
@@ -909,6 +905,8 @@ func process_lap() -> Dictionary:
 				session_fastest_lap = {"driver": d["Nome"], "time": lap_time}
 			
 		_check_track_limits(d)
+		if bool(d.get("race_finished", false)):
+			continue
 
 		var morale_val = float(d.get("Moral", 75))
 		var crash_chance = 0.005 if morale_val < 40 else 0.002
@@ -957,9 +955,6 @@ func process_lap() -> Dictionary:
 					driver["red_flag_tire_compound"] = str(driver.get("tire_compound", "Medium"))
 			lap_events.append(_tr("RACE_EVENT_RED") % incident_sector)
 
-	if current_lap >= total_laps:
-		_apply_unserved_penalties_at_finish()
-		lap_events.append_array(_disqualify_finishers_without_pit_stops())
 	_sort_race_drivers()
 
 	if safety_car_status == "SC":
@@ -1019,9 +1014,6 @@ func process_lap() -> Dictionary:
 	race_logs.append_array(lap_events)
 	pit_logs.append_array(lap_pit_events)
 	
-	if current_lap >= total_laps:
-		is_race_finished = true
-		
 	return {
 		"finished": is_race_finished,
 		"lap": current_lap,
@@ -1029,6 +1021,27 @@ func process_lap() -> Dictionary:
 		"standings": race_drivers,
 		"red_flag": pending_red_flag_modal
 	}
+
+func finish_race() -> void:
+	if is_race_finished:
+		return
+	_apply_unserved_penalties_at_finish()
+	race_logs.append_array(_disqualify_finishers_without_pit_stops())
+	for driver in race_drivers:
+		if str(driver.get("Status", "")) != "Na Pista":
+			continue
+		driver["Status"] = "Finalizou"
+		driver["race_finished"] = true
+		driver["race_finish_progress"] = float(driver.get(
+			"race_progress_total",
+			float(driver.get("completed_laps", current_lap))
+		))
+		driver["finish_time"] = float(driver.get("finish_time", driver.get("TempoTotal", 0.0)))
+		driver["retired_lap"] = total_laps
+	current_lap = total_laps
+	_sort_race_drivers()
+	is_race_finished = true
+	is_race_running = false
 
 func _check_track_limits(driver: Dictionary) -> void:
 	var ovr := float(driver.get("ovr", driver.get("OVR", 75.0)))
@@ -1156,6 +1169,17 @@ func _disqualify_finishers_without_pit_stops() -> Array:
 
 func _sort_race_drivers() -> void:
 	race_drivers.sort_custom(func(a, b):
+		var a_finished := str(a.get("Status", "")) == "Finalizou"
+		var b_finished := str(b.get("Status", "")) == "Finalizou"
+		if a_finished != b_finished:
+			return a_finished
+		if a_finished:
+			var a_finish_progress := float(a.get("race_finish_progress", a.get("race_progress_total", 0.0)))
+			var b_finish_progress := float(b.get("race_finish_progress", b.get("race_progress_total", 0.0)))
+			if not is_equal_approx(a_finish_progress, b_finish_progress):
+				return a_finish_progress > b_finish_progress
+			return float(a.get("finish_time", a.get("TempoTotal", 0.0))) \
+				< float(b.get("finish_time", b.get("TempoTotal", 0.0)))
 		var a_active := str(a.get("Status", "")) == "Na Pista"
 		var b_active := str(b.get("Status", "")) == "Na Pista"
 		if a_active != b_active:
@@ -1191,7 +1215,8 @@ func _process_wheel_to_wheel_battles() -> void:
 
 	var active_drivers: Array = []
 	for d in race_drivers:
-		if d.get("Status", "Na Pista") == "Na Pista":
+		if d.get("Status", "Na Pista") == "Na Pista" \
+		and not bool(d.get("race_finished", false)):
 			active_drivers.append(d)
 			
 	if active_drivers.size() < 2:
@@ -1575,6 +1600,9 @@ func request_manager_pit_stop(driver_name: String, tire_compound: String = "", d
 		if str(driver.get("Nome", "")).strip_edges().to_lower() != driver_name.strip_edges().to_lower():
 			continue
 		if not bool(driver.get("manager_controlled", false)) or str(driver.get("Status", "")) != "Na Pista":
+			pit_logs.append(_tr("RACE_LOG_PIT_UNAVAILABLE") % driver_name)
+			return false
+		if bool(driver.get("race_finished", false)):
 			pit_logs.append(_tr("RACE_LOG_PIT_UNAVAILABLE") % driver_name)
 			return false
 		if current_lap == 0:

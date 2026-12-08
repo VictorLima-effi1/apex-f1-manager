@@ -1,6 +1,5 @@
 extends Control
 
-var time_passed: float = 0.0
 var title_node: Label
 var subtitle_node: Label
 var button_container: VBoxContainer
@@ -13,6 +12,7 @@ var btn_opts: Button
 var btn_exit: Button
 
 func _ready() -> void:
+	MusicManager.play_main_menu_music()
 	if Database.has_signal("language_changed"):
 		if not Database.language_changed.is_connected(_update_texts):
 			Database.language_changed.connect(_update_texts)
@@ -46,12 +46,6 @@ func _apply_saved_settings() -> void:
 			2: window.size = Vector2i(2560, 1080)
 			3: window.size = Vector2i(1440, 1080)
 
-var bg_speed: float = 2.5
-
-func _process(delta: float) -> void:
-	time_passed += delta * bg_speed
-	queue_redraw()
-
 func _input(event: InputEvent) -> void:
 	var key_event := event as InputEventKey
 	if key_event == null or not key_event.pressed or key_event.echo:
@@ -60,24 +54,6 @@ func _input(event: InputEvent) -> void:
 	and not is_instance_valid(active_modal):
 		_show_debug_password_modal()
 		get_viewport().set_input_as_handled()
-
-func _draw() -> void:
-	var screen_size = get_viewport_rect().size
-	draw_rect(Rect2(Vector2.ZERO, screen_size), Color("#0b0e14"))
-	
-	var cols = 18
-	var rows = 12
-	var cell_w = screen_size.x / cols
-	var cell_h = screen_size.y / rows
-	
-	for r in range(rows + 2):
-		for c in range(cols + 2):
-			if (r + c) % 2 == 0:
-				var wave_offset_x = sin(time_passed + r * 0.3 + c * 0.2) * 20.0
-				var wave_offset_y = cos(time_passed * 0.8 + c * 0.3) * 15.0
-				var pos = Vector2(c * cell_w + wave_offset_x - 30, r * cell_h + wave_offset_y - 30)
-				var alpha = 0.03 + (sin(time_passed + c * 0.4) * 0.015)
-				draw_rect(Rect2(pos, Vector2(cell_w * 0.85, cell_h * 0.85)), Color(1, 1, 1, alpha))
 
 func _show_debug_password_modal() -> void:
 	active_modal = ColorRect.new()
@@ -670,6 +646,7 @@ func _start_observer_mode() -> void:
 	if Database.has_method("reset_database"):
 		Database.reset_database("observer")
 	Database.current_view = "dashboard"
+	MusicManager.play_dashboard_music()
 	get_tree().change_scene_to_file("res://main.tscn")
 
 func _on_load_game() -> void:

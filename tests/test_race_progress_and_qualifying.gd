@@ -186,3 +186,54 @@ func test_grid_line_crossing_does_not_count_as_completed_lap() -> void:
 		int(driver["completed_laps"]) == 0,
 		"Crossing the start line from the grid should not count as a completed lap"
 	)
+
+func test_leader_crossing_finishes_race_without_extra_laps_for_lapped_drivers() -> void:
+	var race_view = RaceViewScript.new()
+	var race_engine = RaceEngineScript.new()
+	race_engine.total_laps = 10
+	race_engine.current_lap = 9
+	race_engine.race_drivers = [
+		{
+			"Nome": "Leader",
+			"Status": "Na Pista",
+			"race_progress_total": 10.0,
+			"race_finished": true,
+			"finish_time": 1000.0,
+			"pit_stops": 1,
+			"completed_laps": 10,
+			"TempoTotal": 1000.0
+		},
+		{
+			"Nome": "One lap back",
+			"Status": "Na Pista",
+			"race_progress_total": 9.0,
+			"completed_laps": 9,
+			"pit_stops": 1,
+			"TempoTotal": 1100.0
+		},
+		{
+			"Nome": "Two laps back",
+			"Status": "Na Pista",
+			"race_progress_total": 8.0,
+			"completed_laps": 8,
+			"pit_stops": 1,
+			"TempoTotal": 1050.0
+		}
+	]
+	race_view.engine = race_engine
+
+	assert_true(
+		race_view._finish_race_on_leader_crossing(),
+		"Leader crossing the finish line should end the race"
+	)
+	assert_true(race_engine.is_finished(), "Race should finish at the leader's line crossing")
+	assert_true(race_engine.current_lap == race_engine.total_laps, "Winner should complete the final lap")
+	assert_true(
+		float(race_engine.race_drivers[1]["race_finish_progress"])
+		> float(race_engine.race_drivers[2]["race_finish_progress"]),
+		"Race order should follow distance, keeping the one-lap-back driver ahead"
+	)
+	assert_true(
+		int(race_engine.race_drivers[1]["completed_laps"]) == 9,
+		"Trailing drivers should not receive extra completed laps at race finish"
+	)

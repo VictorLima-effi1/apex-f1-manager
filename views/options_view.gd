@@ -20,6 +20,8 @@ var temp_window_mode: int
 var temp_resolution_idx: int
 var temp_reduce_sc: bool
 var temp_language: String
+var temp_music_volume: float
+var temp_button_sound_volume: float
 
 var previous_view: String = "main_menu"
 
@@ -40,6 +42,8 @@ func _ready() -> void:
 	temp_window_mode = Database.window_mode_index
 	temp_reduce_sc = Database.reduce_speed_on_sc
 	temp_language = Database.current_language
+	temp_music_volume = Database.music_volume
+	temp_button_sound_volume = Database.button_sound_volume
 	
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	build_ui()
@@ -58,7 +62,7 @@ func build_ui() -> void:
 	var bg_panel = PanelContainer.new()
 	bg_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
 	var bg_style = StyleBoxFlat.new()
-	bg_style.bg_color = Color("#0c0d0e")
+	bg_style.bg_color = Color("#0c0d0e", 0.82)
 	bg_panel.add_theme_stylebox_override("panel", bg_style)
 	add_child(bg_panel)
 
@@ -139,6 +143,58 @@ func build_ui() -> void:
 	hbox_scale.add_child(slider_ui_scale)
 	hbox_scale.add_child(lbl_scale_val)
 	grid.add_child(hbox_scale)
+
+	# --- VOLUME DA MÚSICA ---
+	_add_field_label(grid, Database.tr_text("MUSIC_VOLUME"))
+	var hbox_music_volume := HBoxContainer.new()
+	hbox_music_volume.add_theme_constant_override("separation", 12)
+
+	var slider_music_volume := HSlider.new()
+	slider_music_volume.min_value = 0.0
+	slider_music_volume.max_value = 1.0
+	slider_music_volume.step = 0.01
+	slider_music_volume.value = temp_music_volume
+	slider_music_volume.custom_minimum_size.x = 200
+
+	var lbl_music_volume := Label.new()
+	lbl_music_volume.text = "%d%%" % int(temp_music_volume * 100.0)
+	lbl_music_volume.add_theme_font_size_override("font_size", 14)
+	lbl_music_volume.add_theme_color_override("font_color", Color("#38bdf8"))
+	slider_music_volume.value_changed.connect(func(value: float):
+		temp_music_volume = value
+		lbl_music_volume.text = "%d%%" % int(value * 100.0)
+		MusicManager.set_music_volume(value)
+	)
+
+	hbox_music_volume.add_child(slider_music_volume)
+	hbox_music_volume.add_child(lbl_music_volume)
+	grid.add_child(hbox_music_volume)
+
+	# --- VOLUME DO SOM DOS BOTÕES ---
+	_add_field_label(grid, Database.tr_text("BUTTON_SOUND_VOLUME"))
+	var hbox_button_sound_volume := HBoxContainer.new()
+	hbox_button_sound_volume.add_theme_constant_override("separation", 12)
+
+	var slider_button_sound_volume := HSlider.new()
+	slider_button_sound_volume.min_value = 0.0
+	slider_button_sound_volume.max_value = 1.0
+	slider_button_sound_volume.step = 0.01
+	slider_button_sound_volume.value = temp_button_sound_volume
+	slider_button_sound_volume.custom_minimum_size.x = 200
+
+	var lbl_button_sound_volume := Label.new()
+	lbl_button_sound_volume.text = "%d%%" % int(temp_button_sound_volume * 100.0)
+	lbl_button_sound_volume.add_theme_font_size_override("font_size", 14)
+	lbl_button_sound_volume.add_theme_color_override("font_color", Color("#38bdf8"))
+	slider_button_sound_volume.value_changed.connect(func(value: float):
+		temp_button_sound_volume = value
+		lbl_button_sound_volume.text = "%d%%" % int(value * 100.0)
+		MusicManager.set_button_sound_volume(value)
+	)
+
+	hbox_button_sound_volume.add_child(slider_button_sound_volume)
+	hbox_button_sound_volume.add_child(lbl_button_sound_volume)
+	grid.add_child(hbox_button_sound_volume)
 
 	# --- 4. REDUZIR VELOCIDADE NO SAFETY CAR ---
 	_add_field_label(grid, Database.tr_text("REDUCE_SC_SPEED"))
@@ -323,10 +379,15 @@ func _save_and_close() -> void:
 	# 4. Aplica as novas Opções (Safety Car e Idioma)
 	Database.reduce_speed_on_sc = temp_reduce_sc
 	Database.set_language(temp_language)
+	Database.save_audio_settings(temp_music_volume, temp_button_sound_volume)
+	MusicManager.set_music_volume(temp_music_volume)
+	MusicManager.set_button_sound_volume(temp_button_sound_volume)
 
 	_close_options()
 
 func _close_options() -> void:
+	MusicManager.set_music_volume(Database.music_volume)
+	MusicManager.set_button_sound_volume(Database.button_sound_volume)
 	if get_parent() != null and get_parent() != get_tree().root:
 		queue_free()
 		return

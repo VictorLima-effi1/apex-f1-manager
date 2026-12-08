@@ -40,6 +40,7 @@ func start_game_mode(selected_mode: String) -> void:
 	switch_view("dashboard")
 
 func _ready() -> void:
+	MusicManager.play_dashboard_music()
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	
 	var bg_style = StyleBoxFlat.new()
@@ -162,7 +163,7 @@ func setup_layout() -> void:
 	margin_container.add_theme_constant_override("margin_bottom", 15)
 	
 	var content_style = StyleBoxFlat.new()
-	content_style.bg_color = Color("#0c0d0e")
+	content_style.bg_color = Color("#0c0d0e", 0.0)
 	content_container.add_theme_stylebox_override("panel", content_style)
 	
 	content_container.add_child(margin_container)

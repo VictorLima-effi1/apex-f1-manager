@@ -20,6 +20,8 @@ config/icon="uid://com4kkk3atx0r"
 
 Database="*uid://cqbpl7i8u1rgv"
 ApexUITheme="*res://components/apex_ui_theme.gd"
+MusicManager="*res://music_manager.gd"
+GameBackground="*res://game_background.gd"
 
 [display]
 

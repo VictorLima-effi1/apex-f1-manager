@@ -129,6 +129,8 @@ func get_driver_interests() -> Array:
 var ui_scale: float = 1.0
 var aspect_index: int = 0
 var window_mode_index: int = 1
+var music_volume: float = 0.7
+var button_sound_volume: float = 1.0
 
 # --- VARIÁVEIS DO MODO MANAGER ---
 var is_custom_team: bool = false
@@ -214,6 +216,7 @@ const F1_POINTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1]
 
 func _ready() -> void:
 	_load_total_playtime()
+	_load_audio_settings()
 	load_drivers_from_json()
 	init_season_budget_cap()
 	if tracks.is_empty():
@@ -246,6 +249,31 @@ func _load_total_playtime() -> void:
 		push_error("Não foi possível carregar o tempo total de jogo. Erro: %d" % error)
 		return
 	total_playtime_seconds = maxf(0.0, float(config.get_value("playtime", "total_seconds", 0.0)))
+
+func _load_audio_settings() -> void:
+	var config := ConfigFile.new()
+	var error := config.load("user://settings.cfg")
+	if error == ERR_FILE_NOT_FOUND:
+		return
+	if error != OK:
+		push_error("Não foi possível carregar as configurações de áudio. Erro: %d" % error)
+		return
+	music_volume = clampf(float(config.get_value("audio", "music_volume", music_volume)), 0.0, 1.0)
+	button_sound_volume = clampf(float(config.get_value("audio", "button_sound_volume", button_sound_volume)), 0.0, 1.0)
+
+func save_audio_settings(music: float, button_sound: float) -> void:
+	music_volume = clampf(music, 0.0, 1.0)
+	button_sound_volume = clampf(button_sound, 0.0, 1.0)
+	var config := ConfigFile.new()
+	var load_error := config.load("user://settings.cfg")
+	if load_error != OK and load_error != ERR_FILE_NOT_FOUND:
+		push_error("Não foi possível abrir as configurações de áudio. Erro: %d" % load_error)
+		return
+	config.set_value("audio", "music_volume", music_volume)
+	config.set_value("audio", "button_sound_volume", button_sound_volume)
+	var save_error := config.save("user://settings.cfg")
+	if save_error != OK:
+		push_error("Não foi possível salvar as configurações de áudio. Erro: %d" % save_error)
 
 func _save_total_playtime() -> void:
 	var config := ConfigFile.new()
@@ -1105,6 +1133,8 @@ func simulate_current_gp_fast(end_season_if_final: bool = true) -> void:
 						driver["red_flag_tire_compound"] = str(driver.get("tire_compound", "Medium"))
 						driver["red_flag_strategy_confirmed"] = true
 				engine.resolve_red_flag_restart()
+			if engine.current_lap >= engine.total_laps and not engine.pending_red_flag_modal:
+				engine.finish_race()
 		safety_counter += 1
 		
 	var results: Array = engine.race_drivers if engine.get("race_drivers") != null else []

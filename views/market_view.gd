@@ -1,7 +1,5 @@
 extends Control
 
-var time_passed: float = 0.0
-
 # Variáveis para armazenar o estado de ordenação das tabelas
 var sort_column_active: String = "Overall"
 var sort_ascending_active: bool = false
@@ -11,28 +9,6 @@ var sort_ascending_free: bool = false
 var tutorial_active_table: Control
 var tutorial_free_table: Control
 var tutorial_transfer_history: Control
-
-func _process(delta: float) -> void:
-	time_passed += delta * 1.2
-	queue_redraw()
-
-func _draw() -> void:
-	var screen_size = get_viewport_rect().size
-	draw_rect(Rect2(Vector2.ZERO, screen_size), Color("#0c0d0e"))
-	
-	var cols = 18
-	var rows = 12
-	var cell_w = screen_size.x / cols
-	var cell_h = screen_size.y / rows
-	
-	for r in range(rows + 2):
-		for c in range(cols + 2):
-			if (r + c) % 2 == 0:
-				var wave_offset_x = sin(time_passed + r * 0.3 + c * 0.2) * 20.0
-				var wave_offset_y = cos(time_passed * 0.8 + c * 0.3) * 15.0
-				var pos = Vector2(c * cell_w + wave_offset_x - 30, r * cell_h + wave_offset_y - 30)
-				var alpha = 0.025 + (sin(time_passed + c * 0.4) * 0.012)
-				draw_rect(Rect2(pos, Vector2(cell_w * 0.85, cell_h * 0.85)), Color(1, 1, 1, alpha))
 
 func _ready() -> void:
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
