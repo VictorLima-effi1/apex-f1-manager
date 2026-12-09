@@ -77,21 +77,29 @@ func build_ui() -> void:
 	main_vbox.add_theme_constant_override("separation", 18)
 	margin.add_child(main_vbox)
 
+	var settings_scroll := ScrollContainer.new()
+	settings_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	settings_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	main_vbox.add_child(settings_scroll)
+	var settings_content := VBoxContainer.new()
+	settings_content.add_theme_constant_override("separation", 18)
+	settings_scroll.add_child(settings_content)
+
 	# Título dinâmico por idioma
 	var title_lbl = Label.new()
 	title_lbl.text = Database.tr_text("OPTIONS_TITLE")
 	title_lbl.add_theme_font_size_override("font_size", 24)
 	title_lbl.add_theme_color_override("font_color", Color("#ef4444"))
-	main_vbox.add_child(title_lbl)
+	settings_content.add_child(title_lbl)
 
-	main_vbox.add_child(HSeparator.new())
+	settings_content.add_child(HSeparator.new())
 
 	# Form Container para as opções
 	var grid = GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 30)
 	grid.add_theme_constant_override("v_separation", 16)
-	main_vbox.add_child(grid)
+	settings_content.add_child(grid)
 
 	# --- 1. MODO DE EXIBIÇÃO ---
 	_add_field_label(grid, Database.tr_text("DISPLAY_MODE"))
@@ -138,7 +146,7 @@ func build_ui() -> void:
 	lbl_scale_val = Label.new()
 	lbl_scale_val.text = "%d%%" % [int(temp_ui_scale * 100.0)]
 	lbl_scale_val.add_theme_font_size_override("font_size", 14)
-	lbl_scale_val.add_theme_color_override("font_color", Color("#38bdf8"))
+	lbl_scale_val.add_theme_color_override("font_color", Color("#ef4444"))
 
 	hbox_scale.add_child(slider_ui_scale)
 	hbox_scale.add_child(lbl_scale_val)
@@ -159,7 +167,7 @@ func build_ui() -> void:
 	var lbl_music_volume := Label.new()
 	lbl_music_volume.text = "%d%%" % int(temp_music_volume * 100.0)
 	lbl_music_volume.add_theme_font_size_override("font_size", 14)
-	lbl_music_volume.add_theme_color_override("font_color", Color("#38bdf8"))
+	lbl_music_volume.add_theme_color_override("font_color", Color("#ef4444"))
 	slider_music_volume.value_changed.connect(func(value: float):
 		temp_music_volume = value
 		lbl_music_volume.text = "%d%%" % int(value * 100.0)
@@ -185,7 +193,7 @@ func build_ui() -> void:
 	var lbl_button_sound_volume := Label.new()
 	lbl_button_sound_volume.text = "%d%%" % int(temp_button_sound_volume * 100.0)
 	lbl_button_sound_volume.add_theme_font_size_override("font_size", 14)
-	lbl_button_sound_volume.add_theme_color_override("font_color", Color("#38bdf8"))
+	lbl_button_sound_volume.add_theme_color_override("font_color", Color("#ef4444"))
 	slider_button_sound_volume.value_changed.connect(func(value: float):
 		temp_button_sound_volume = value
 		lbl_button_sound_volume.text = "%d%%" % int(value * 100.0)
@@ -225,12 +233,12 @@ func build_ui() -> void:
 
 	_add_field_label(grid, Database.tr_text("PLAYTIME_SAVE_LABEL"))
 	lbl_save_playtime = Label.new()
-	lbl_save_playtime.add_theme_color_override("font_color", Color("#38bdf8"))
+	lbl_save_playtime.add_theme_color_override("font_color", Color("#ef4444"))
 	grid.add_child(lbl_save_playtime)
 
 	_add_field_label(grid, Database.tr_text("PLAYTIME_TOTAL_LABEL"))
 	lbl_total_playtime = Label.new()
-	lbl_total_playtime.add_theme_color_override("font_color", Color("#38bdf8"))
+	lbl_total_playtime.add_theme_color_override("font_color", Color("#ef4444"))
 	grid.add_child(lbl_total_playtime)
 	_refresh_playtime_labels()
 
@@ -242,9 +250,7 @@ func build_ui() -> void:
 	btn_credits.pressed.connect(_show_credits_modal)
 	grid.add_child(btn_credits)
 
-	var spacer = Control.new()
-	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	main_vbox.add_child(spacer)
+	_add_keybind_map(settings_content)
 
 	# Botões Inferiores
 	var hbox_bottom = HBoxContainer.new()
@@ -264,6 +270,177 @@ func build_ui() -> void:
 	hbox_bottom.add_child(btn_back)
 
 	main_vbox.add_child(hbox_bottom)
+#Box de keybinds
+func _add_keybind_map(parent: Control) -> void:
+	parent.add_child(HSeparator.new())
+	var section := PanelContainer.new()
+	var section_style := StyleBoxFlat.new()
+	section_style.bg_color = Color("101214ff")
+	section_style.border_color = Color("#ef4444")
+	section_style.set_border_width_all(1)
+	section_style.set_corner_radius_all(8)
+	section_style.content_margin_left = 16
+	section_style.content_margin_top = 14
+	section_style.content_margin_right = 16
+	section_style.content_margin_bottom = 14
+	section.add_theme_stylebox_override("panel", section_style)
+	parent.add_child(section)
+
+	var section_content := VBoxContainer.new()
+	section_content.add_theme_constant_override("separation", 5)
+	section.add_child(section_content)
+
+	var heading := HBoxContainer.new()
+	heading.add_theme_constant_override("separation", 8)
+	var title := Label.new()
+	title.text = "⌨  " + Database.tr_text("KEYBIND_MAP_TITLE")
+	title.add_theme_font_size_override("font_size", 18)
+	title.add_theme_color_override("font_color", Color("#f1f5f9"))
+	heading.add_child(title)
+	section_content.add_child(heading)
+
+	var hint := Label.new()
+	hint.text = Database.tr_text("KEYBIND_SCROLL_HINT")
+	hint.add_theme_font_size_override("font_size", 11)
+	hint.add_theme_color_override("font_color", Color("#ef4444"))
+	section_content.add_child(hint)
+
+	var keybind_scroll := ScrollContainer.new()
+	keybind_scroll.custom_minimum_size.y = 355
+	keybind_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	keybind_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	keybind_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	section_content.add_child(keybind_scroll)
+
+	var category_row := HBoxContainer.new()
+	category_row.add_theme_constant_override("separation", 12)
+	keybind_scroll.add_child(category_row)
+
+	var categories: Array[Dictionary] = [
+		{
+			"title": Database.tr_text("KEYBIND_CATEGORY_NAVIGATION"),
+			"entries": [
+				["1", "KEYBIND_DASHBOARD"],
+				["2", "KEYBIND_RACE"],
+				["3", "KEYBIND_DEV"],
+				["4", "KEYBIND_MARKET"],
+				["5", "KEYBIND_TEAM_EDITOR"],
+				["6", "KEYBIND_HISTORY"],
+				["Esc", "KEYBIND_MAIN_MENU"]
+			]
+		},
+		{
+			"title": Database.tr_text("KEYBIND_CATEGORY_SCROLLING"),
+			"entries": [
+				["↓", "KEYBIND_SCROLL_DOWN"],
+				["↑", "KEYBIND_SCROLL_UP"],
+				["←", "KEYBIND_SCROLL_LEFT"],
+				["→", "KEYBIND_SCROLL_RIGHT"]
+			]
+		},
+		{
+			"title": Database.tr_text("KEYBIND_CATEGORY_RACE"),
+			"entries": [
+				["Space", "KEYBIND_PAUSE"],
+				["N", "KEYBIND_DRIVER_ONE"],
+				["M", "KEYBIND_DRIVER_TWO"],
+				["+", "KEYBIND_SPEED_UP"],
+				["-", "KEYBIND_SPEED_DOWN"]
+			]
+		},
+		{
+			"title": Database.tr_text("KEYBIND_CATEGORY_SAVES"),
+			"entries": [
+				["S", "KEYBIND_AUTOSAVE"],
+				["Ctrl+S", "KEYBIND_SAVE_MENU"]
+			]
+		}
+	]
+	for category in categories:
+		_add_keybind_category(
+			category_row,
+			str(category["title"]),
+			category["entries"]
+		)
+
+func _add_keybind_category(parent: Control, title_text: String, entries: Array) -> void:
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(310, 340)
+	var card_style := StyleBoxFlat.new()
+	card_style.bg_color = Color("101214ff")
+	card_style.border_color = Color("#29384d")
+	card_style.set_border_width_all(1)
+	card_style.set_corner_radius_all(6)
+	card_style.content_margin_left = 12
+	card_style.content_margin_top = 12
+	card_style.content_margin_right = 12
+	card_style.content_margin_bottom = 12
+	card.add_theme_stylebox_override("panel", card_style)
+	parent.add_child(card)
+
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 8)
+	card.add_child(content)
+	var category_title := Label.new()
+	category_title.text = title_text.to_upper()
+	category_title.add_theme_font_size_override("font_size", 12)
+	category_title.add_theme_color_override("font_color", Color("#ef4444"))
+	content.add_child(category_title)
+	content.add_child(HSeparator.new())
+
+	for entry in entries:
+		_add_keybind_row(content, str(entry[0]), str(entry[1]))
+
+func _add_keybind_row(parent: Control, key_text: String, action_key: String) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	parent.add_child(row)
+
+	var key_group := HBoxContainer.new()
+	key_group.add_theme_constant_override("separation", 4)
+	key_group.custom_minimum_size.x = 82
+	key_group.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_child(key_group)
+	if key_text == "+":
+		key_group.add_child(_create_keycap(key_text))
+	else:
+		var keys := key_text.split("+", false)
+		for index in range(keys.size()):
+			if index > 0:
+				var plus_label := Label.new()
+				plus_label.text = "+"
+				plus_label.add_theme_color_override("font_color", Color("#94a3b8"))
+				key_group.add_child(plus_label)
+			key_group.add_child(_create_keycap(str(keys[index])))
+
+	var action_label := Label.new()
+	action_label.text = Database.tr_text(action_key)
+	action_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	action_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	action_label.add_theme_font_size_override("font_size", 12)
+	action_label.add_theme_color_override("font_color", Color("#cbd5e1"))
+	row.add_child(action_label)
+
+func _create_keycap(key_text: String) -> Control:
+	var keycap := PanelContainer.new()
+	keycap.custom_minimum_size = Vector2(34 if key_text.length() <= 2 else 58, 30)
+	var key_style := StyleBoxFlat.new()
+	key_style.bg_color = Color("#263448")
+	key_style.border_color = Color("#52647c")
+	key_style.set_border_width_all(1)
+	key_style.border_width_bottom = 3
+	key_style.set_corner_radius_all(5)
+	keycap.add_theme_stylebox_override("panel", key_style)
+
+	var key_label := Label.new()
+	key_label.text = key_text
+	key_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	key_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	key_label.add_theme_font_size_override("font_size", 11)
+	key_label.add_theme_color_override("font_color", Color("#f8fafc"))
+	keycap.add_child(key_label)
+	return keycap
 
 func _add_field_label(parent: Control, text: String) -> void:
 	var lbl = Label.new()
@@ -377,9 +554,8 @@ func _save_and_close() -> void:
 	get_tree().root.content_scale_factor = temp_ui_scale
 
 	# 4. Aplica as novas Opções (Safety Car e Idioma)
-	Database.reduce_speed_on_sc = temp_reduce_sc
 	Database.set_language(temp_language)
-	Database.save_audio_settings(temp_music_volume, temp_button_sound_volume)
+	Database.save_audio_settings(temp_music_volume, temp_button_sound_volume, temp_reduce_sc)
 	MusicManager.set_music_volume(temp_music_volume)
 	MusicManager.set_button_sound_volume(temp_button_sound_volume)
 

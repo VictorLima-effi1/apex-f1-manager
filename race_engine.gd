@@ -4,6 +4,11 @@ class_name RaceEngine
 const QUALI_RELEASE_COOLDOWN_MIN_SECONDS: float = 2.0
 const QUALI_RELEASE_COOLDOWN_MAX_SECONDS: float = 4.0
 const STARTING_GRID_GAP_SECONDS: float = 0.2
+const PRACTICE_SESSION_DURATION_SECONDS: float = 3600.0
+const SAFETY_CAR_SPEED_FACTOR: float = 1.45
+const SAFETY_CAR_MIN_GAP_SECONDS: float = 0.15
+const SAFETY_CAR_MAX_GAP_SECONDS: float = 0.31
+const PRACTICE_PHASES: Array[String] = ["FP1", "FP2", "FP3"]
 
 var track: Dictionary
 var race_drivers: Array = []
@@ -37,12 +42,27 @@ var pending_weather_change: String = "NONE"
 
 var quali_phase: String = "Q1"
 var quali_time_elapsed: float = 0.0
+var practice_time_elapsed: float = 0.0
+var practice_session_complete: bool = false
+var practice_session_started: bool = false
+var practice_next_release_at: float = 0.0
+var practice_yellow_flag_time_left: float = 0.0
+var practice_red_flag_time_left: float = 0.0
 var quali_next_release_at: float = 0.0
 var quali_durations: Dictionary = {"Q1": 1080.0, "Q2": 900.0, "Q3": 720.0}
 var quali_checker_flag: bool = false
 
 var safety_car_status: String = "NONE"
 var safety_car_laps_left: int = 0
+var safety_car_phase: String = "NONE"
+var safety_car_progress_total: float = -1.0
+var safety_car_leader_lap_duration: float = 0.0
+var safety_car_regroup_duration_seconds: float = 0.0
+var safety_car_regroup_elapsed_seconds: float = 0.0
+var safety_car_order: Array[String] = []
+var safety_car_unlapping_drivers: Array[String] = []
+var safety_car_target_gaps: Dictionary = {}
+var safety_car_normal_lap_durations: Dictionary = {}
 var incident_sector: int = 0 
 var red_flag_active: bool = false
 var pending_red_flag_modal: bool = false
@@ -79,11 +99,26 @@ func serialize_state() -> Dictionary:
 		"pending_weather_change": pending_weather_change,
 		"quali_phase": quali_phase,
 		"quali_time_elapsed": quali_time_elapsed,
+		"practice_time_elapsed": practice_time_elapsed,
+		"practice_session_complete": practice_session_complete,
+		"practice_session_started": practice_session_started,
+		"practice_next_release_at": practice_next_release_at,
+		"practice_yellow_flag_time_left": practice_yellow_flag_time_left,
+		"practice_red_flag_time_left": practice_red_flag_time_left,
 		"quali_next_release_at": quali_next_release_at,
 		"quali_durations": quali_durations,
 		"quali_checker_flag": quali_checker_flag,
 		"safety_car_status": safety_car_status,
 		"safety_car_laps_left": safety_car_laps_left,
+		"safety_car_phase": safety_car_phase,
+		"safety_car_progress_total": safety_car_progress_total,
+		"safety_car_leader_lap_duration": safety_car_leader_lap_duration,
+		"safety_car_regroup_duration_seconds": safety_car_regroup_duration_seconds,
+		"safety_car_regroup_elapsed_seconds": safety_car_regroup_elapsed_seconds,
+		"safety_car_order": safety_car_order,
+		"safety_car_unlapping_drivers": safety_car_unlapping_drivers,
+		"safety_car_target_gaps": safety_car_target_gaps,
+		"safety_car_normal_lap_durations": safety_car_normal_lap_durations,
 		"incident_sector": incident_sector,
 		"red_flag_active": red_flag_active,
 		"pending_red_flag_modal": pending_red_flag_modal,
@@ -120,11 +155,46 @@ func restore_state(state: Dictionary) -> void:
 	pending_weather_change = str(state.get("pending_weather_change", "NONE"))
 	quali_phase = str(state.get("quali_phase", "FINISHED"))
 	quali_time_elapsed = float(state.get("quali_time_elapsed", 0.0))
+	practice_time_elapsed = float(state.get("practice_time_elapsed", 0.0))
+	practice_session_complete = bool(state.get("practice_session_complete", false))
+	practice_session_started = bool(state.get(
+		"practice_session_started",
+		is_practice_session() and not practice_session_complete
+	))
+	practice_next_release_at = float(state.get("practice_next_release_at", 0.0))
+	practice_yellow_flag_time_left = float(state.get("practice_yellow_flag_time_left", 0.0))
+	practice_red_flag_time_left = float(state.get("practice_red_flag_time_left", 0.0))
+	for driver in active_quali_drivers:
+		if not driver.has("practice_state"):
+			driver["practice_state"] = "Em pista" if practice_session_started else "Box"
+			driver["practice_queue_pending"] = false
+			driver["practice_release_ordered"] = false
+			driver["practice_map_progress_origin"] = 0.0
 	quali_next_release_at = float(state.get("quali_next_release_at", quali_time_elapsed))
 	quali_durations = state.get("quali_durations", quali_durations).duplicate(true)
 	quali_checker_flag = bool(state.get("quali_checker_flag", false))
 	safety_car_status = str(state.get("safety_car_status", "NONE"))
 	safety_car_laps_left = int(state.get("safety_car_laps_left", 0))
+	safety_car_phase = str(state.get("safety_car_phase", "NONE"))
+	safety_car_progress_total = float(state.get("safety_car_progress_total", -1.0))
+	safety_car_leader_lap_duration = float(state.get("safety_car_leader_lap_duration", 0.0))
+	safety_car_regroup_duration_seconds = float(
+		state.get("safety_car_regroup_duration_seconds", 0.0)
+	)
+	safety_car_regroup_elapsed_seconds = float(
+		state.get("safety_car_regroup_elapsed_seconds", 0.0)
+	)
+	safety_car_order = []
+	for driver_name in state.get("safety_car_order", []):
+		safety_car_order.append(str(driver_name))
+	safety_car_unlapping_drivers = []
+	for driver_name in state.get("safety_car_unlapping_drivers", []):
+		safety_car_unlapping_drivers.append(str(driver_name))
+	safety_car_target_gaps = state.get("safety_car_target_gaps", {}).duplicate(true)
+	safety_car_normal_lap_durations = state.get(
+		"safety_car_normal_lap_durations",
+		{}
+	).duplicate(true)
 	incident_sector = int(state.get("incident_sector", 0))
 	red_flag_active = bool(state.get("red_flag_active", false))
 	pending_red_flag_modal = bool(state.get("pending_red_flag_modal", false))
@@ -138,8 +208,100 @@ func restore_state(state: Dictionary) -> void:
 func is_quali_done() -> bool:
 	return quali_phase == "FINISHED"
 
+func is_practice_session() -> bool:
+	return quali_phase in PRACTICE_PHASES
+
+func is_practice_session_complete() -> bool:
+	return is_practice_session() and practice_session_complete
+
 func is_finished() -> bool:
 	return is_race_finished
+
+func initialize_safety_car_state() -> void:
+	safety_car_phase = "REGROUPING"
+	safety_car_regroup_elapsed_seconds = 0.0
+	safety_car_order.clear()
+	safety_car_unlapping_drivers.clear()
+	safety_car_target_gaps.clear()
+	safety_car_normal_lap_durations.clear()
+
+	var active_drivers: Array[Dictionary] = []
+	for driver in race_drivers:
+		if str(driver.get("Status", "")) == "Na Pista" \
+		and not bool(driver.get("race_finished", false)):
+			active_drivers.append(driver)
+	active_drivers.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a.get("race_progress_total", 0.0)) \
+			> float(b.get("race_progress_total", 0.0))
+	)
+	if active_drivers.is_empty():
+		safety_car_progress_total = -1.0
+		safety_car_leader_lap_duration = maxf(1.0, _get_base_track_lap_time())
+		safety_car_regroup_duration_seconds = (
+			safety_car_leader_lap_duration * SAFETY_CAR_SPEED_FACTOR
+			* float(maxi(2, safety_car_laps_left))
+		)
+		return
+
+	var leader: Dictionary = active_drivers[0]
+	var leader_progress := float(leader.get("race_progress_total", 0.0))
+	var normal_lap_duration := float(leader.get("LastLapTime", 0.0))
+	if normal_lap_duration <= 0.0 or normal_lap_duration >= 900.0:
+		normal_lap_duration = _get_base_track_lap_time()
+	safety_car_leader_lap_duration = maxf(
+		1.0,
+		normal_lap_duration * SAFETY_CAR_SPEED_FACTOR
+	)
+	safety_car_regroup_duration_seconds = safety_car_leader_lap_duration \
+		* float(maxi(2, safety_car_laps_left))
+	safety_car_progress_total = leader_progress \
+		+ 0.5 / safety_car_leader_lap_duration
+
+	for index in range(active_drivers.size()):
+		var driver: Dictionary = active_drivers[index]
+		var driver_name := str(driver.get("Nome", ""))
+		safety_car_order.append(driver_name)
+		var driver_lap_duration := float(driver.get("LastLapTime", 0.0))
+		if driver_lap_duration <= 0.0 or driver_lap_duration >= 900.0:
+			driver_lap_duration = normal_lap_duration
+		safety_car_normal_lap_durations[driver_name] = maxf(1.0, driver_lap_duration)
+		if index > 0:
+			safety_car_target_gaps[driver_name] = randf_range(
+				SAFETY_CAR_MIN_GAP_SECONDS,
+				SAFETY_CAR_MAX_GAP_SECONDS
+			)
+			var progress_gap := leader_progress - float(
+				driver.get("race_progress_total", 0.0)
+			)
+			if progress_gap >= 0.5:
+				safety_car_unlapping_drivers.append(driver_name)
+
+func clear_safety_car() -> void:
+	if safety_car_status != "SC":
+		return
+	for driver in race_drivers:
+		var driver_name := str(driver.get("Nome", ""))
+		if safety_car_normal_lap_durations.has(driver_name):
+			driver["safety_car_release_lap_duration"] = float(
+				safety_car_normal_lap_durations[driver_name]
+			)
+	safety_car_status = "NONE"
+	_reset_safety_car_state()
+	incident_sector = 0
+	race_logs.append(_tr("RACE_EVENT_GREEN"))
+
+func _reset_safety_car_state() -> void:
+	safety_car_status = "NONE"
+	safety_car_laps_left = 0
+	safety_car_phase = "NONE"
+	safety_car_progress_total = -1.0
+	safety_car_leader_lap_duration = 0.0
+	safety_car_regroup_duration_seconds = 0.0
+	safety_car_regroup_elapsed_seconds = 0.0
+	safety_car_order.clear()
+	safety_car_unlapping_drivers.clear()
+	safety_car_target_gaps.clear()
+	safety_car_normal_lap_durations.clear()
 
 func format_time_f1(time_sec: float) -> String:
 	if time_sec >= 900.0:
@@ -201,14 +363,19 @@ func setup_race(selected_track: Dictionary) -> void:
 	is_race_running = false
 	is_race_finished = false
 	race_elapsed_time = 0.0
-	quali_phase = "Q1"
+	quali_phase = "FP1"
 	quali_time_elapsed = 0.0
+	practice_time_elapsed = 0.0
+	practice_session_complete = false
+	practice_session_started = false
+	practice_next_release_at = 0.0
+	practice_yellow_flag_time_left = 0.0
+	practice_red_flag_time_left = 0.0
 	quali_total_elapsed_time = 0.0
 	track_condition_time_accumulator = 0.0
 	track_grip = 0.0
 	quali_checker_flag = false
-	safety_car_status = "NONE"
-	safety_car_laps_left = 0
+	_reset_safety_car_state()
 	incident_sector = 0
 	red_flag_active = false
 	pending_red_flag_modal = false
@@ -237,8 +404,7 @@ func setup_race(selected_track: Dictionary) -> void:
 		weather_state = _tr("RACE_WEATHER_SUNNY")
 		weather_forecast = _tr("RACE_WEATHER_SUNNY")
 		race_logs.append(_tr("RACE_LOG_START_DRY"))
-	if water_level <= 0.0:
-		track_grip = randf_range(0.0, 40.0)
+	_reset_track_grip_for_session()
 
 	race_drivers.clear()
 	active_quali_drivers.clear()
@@ -258,6 +424,27 @@ func setup_race(selected_track: Dictionary) -> void:
 			entry["is_in_pit"] = false
 			
 			entry["quali_state"] = "Box"
+			entry["practice_laps"] = 0
+			entry["practice_state"] = "Box"
+			entry["practice_queue_pending"] = false
+			entry["practice_release_ordered"] = false
+			entry["practice_release_at"] = -1.0
+			entry["practice_requested_tire"] = ""
+			entry["practice_requested_pace"] = ""
+			entry["practice_recall_requested"] = false
+			entry["practice_map_progress_origin"] = 0.0
+			entry["practice_progress"] = 0.0
+			entry["practice_best_lap"] = 999.0
+			entry["practice_last_lap"] = 999.0
+			entry["practice_lap_duration"] = 0.0
+			entry["practice_tire_wear"] = 100.0
+			entry["practice_stint_laps"] = 0
+			entry["practice_ai_stints"] = []
+			entry["practice_ai_stint_index"] = 0
+			entry["practice_ai_laps_remaining"] = 0
+			entry["practice_ai_pit_time_left"] = 0.0
+			entry["practice_retired"] = false
+			entry["practice_grid_penalty"] = 0
 			entry["timer_state"] = 0.0
 			entry["map_progress_origin"] = 0.0
 			entry["has_left_pits"] = false
@@ -270,6 +457,8 @@ func setup_race(selected_track: Dictionary) -> void:
 			entry["pit_requested"] = false
 			entry["pit_requested_tire"] = ""
 			entry["pit_requested_driving_style"] = ""
+			entry["manager_pit_entry_pending"] = false
+			entry["manager_pit_entry_plan"] = {}
 			entry["red_flag_strategy_confirmed"] = false
 			entry["pre_race_strategy_confirmed"] = false
 			
@@ -286,6 +475,8 @@ func setup_race(selected_track: Dictionary) -> void:
 			entry["pit_stops"] = 0
 			entry["map_pit_exit_lap"] = -1
 			entry["map_pit_lap"] = -1
+			entry["map_pit_route_id"] = 0
+			entry["map_pit_entry_progress"] = -1.0
 			entry["map_pit_started_at"] = -1.0
 			entry["map_pit_stop_duration"] = 0.0
 			entry["map_pit_lap_duration"] = 0.0
@@ -297,12 +488,14 @@ func setup_race(selected_track: Dictionary) -> void:
 			
 			var team_info = Database._get_team_by_name(eq_name)
 			entry["Confiabilidade"] = float(team_info.get("Confiabilidade", 80.0)) if not team_info.is_empty() else 80.0
+			entry["practice_lap_duration"] = _calculate_practice_lap_time(entry)
 			
 			race_drivers.append(entry)
 			active_quali_drivers.append(entry)
 
 	active_quali_drivers.sort_custom(func(a, b): return a["Nome"] < b["Nome"])
 	_queue_quali_drivers_for_phase()
+	race_logs.append(_tr("RACE_LOG_PRACTICE_START") % quali_phase)
 
 func _queue_quali_drivers_for_phase() -> void:
 	quali_next_release_at = quali_time_elapsed
@@ -375,6 +568,26 @@ func _canonical_tire_compound(compound: String) -> String:
 			return "Wet"
 		_:
 			return compound
+
+func _get_compound_weather_penalty(compound: String) -> float:
+	var canonical_compound := _canonical_tire_compound(compound)
+	if water_level >= 50.0:
+		if canonical_compound == "Wet":
+			return 0.0
+		if canonical_compound == "Inter":
+			return 3.0
+		return 15.0
+	if water_level >= 16.0:
+		if canonical_compound == "Inter":
+			return 0.0
+		if canonical_compound == "Wet":
+			return 3.0
+		return 7.0
+	if canonical_compound == "Inter":
+		return 6.0
+	if canonical_compound == "Wet":
+		return 8.5
+	return 0.0
 
 func _is_dry_tire_compound(compound: String) -> bool:
 	return _canonical_tire_compound(compound) in ["Soft", "Medium", "Hard"]
@@ -449,11 +662,453 @@ func _update_single_sector_color(driver: Dictionary, sec_key: String, sec_time: 
 		driver["sector_colors"][sec_key] = "🟨"
 
 func skip_to_end_of_quali_session() -> void:
+	if is_practice_session():
+		if not practice_session_complete:
+			start_practice_session()
+			process_practice_tick(PRACTICE_SESSION_DURATION_SECONDS - practice_time_elapsed)
+		return
 	if is_quali_done():
 		return
 	var current_target_phase = quali_phase
 	while quali_phase == current_target_phase and not is_quali_done():
 		process_quali_tick(5.0)
+
+func skip_practice_sessions_for_fast_simulation() -> void:
+	if not is_practice_session():
+		return
+	practice_time_elapsed = PRACTICE_SESSION_DURATION_SECONDS
+	practice_session_complete = true
+	practice_yellow_flag_time_left = 0.0
+	practice_red_flag_time_left = 0.0
+	_reset_safety_car_state()
+	_start_qualifying_after_practice()
+
+func advance_practice_session() -> bool:
+	if not is_practice_session_complete():
+		return false
+	var current_index := PRACTICE_PHASES.find(quali_phase)
+	if current_index < 0:
+		return false
+	if current_index == PRACTICE_PHASES.size() - 1:
+		_start_qualifying_after_practice()
+		return true
+
+	quali_phase = PRACTICE_PHASES[current_index + 1]
+	practice_time_elapsed = 0.0
+	practice_session_complete = false
+	practice_session_started = false
+	practice_next_release_at = 0.0
+	practice_yellow_flag_time_left = 0.0
+	practice_red_flag_time_left = 0.0
+	_reset_safety_car_state()
+	session_best_sectors = {"s1": 999.0, "s2": 999.0, "s3": 999.0}
+	for driver in active_quali_drivers:
+		driver["practice_laps"] = 0
+		driver["practice_state"] = "Box"
+		driver["practice_queue_pending"] = false
+		driver["practice_release_ordered"] = false
+		driver["practice_release_at"] = -1.0
+		driver["practice_requested_tire"] = ""
+		driver["practice_requested_pace"] = ""
+		driver["practice_recall_requested"] = false
+		driver["practice_map_progress_origin"] = 0.0
+		driver["practice_progress"] = 0.0
+		driver["practice_best_lap"] = 999.0
+		driver["practice_last_lap"] = 999.0
+		driver["practice_tire_wear"] = 100.0
+		driver["practice_stint_laps"] = 0
+		driver["practice_ai_stints"] = []
+		driver["practice_ai_stint_index"] = 0
+		driver["practice_ai_laps_remaining"] = 0
+		driver["practice_ai_pit_time_left"] = 0.0
+		driver["practice_lap_duration"] = _calculate_practice_lap_time(driver)
+		driver["practice_retired"] = false
+		driver["practice_last_sectors"] = {"s1": 0.0, "s2": 0.0, "s3": 0.0}
+	race_logs.append(_tr("RACE_LOG_PRACTICE_START") % quali_phase)
+	return true
+
+func start_practice_session() -> bool:
+	if not is_practice_session() or practice_session_complete:
+		return false
+	if practice_session_started:
+		return true
+
+	practice_session_started = true
+	practice_next_release_at = practice_time_elapsed
+	for driver in active_quali_drivers:
+		driver["practice_state"] = "Box"
+		driver["practice_queue_pending"] = false
+		driver["practice_release_at"] = -1.0
+		if bool(driver.get("practice_retired", false)):
+			continue
+		if not bool(driver.get("manager_controlled", false)):
+			driver["practice_ai_stints"] = _create_ai_practice_stint_plan()
+			driver["practice_ai_stint_index"] = 0
+			driver["practice_ai_laps_remaining"] = 0
+			driver["practice_ai_pit_time_left"] = 0.0
+		if bool(driver.get("manager_controlled", false)) \
+		and not bool(driver.get("practice_release_ordered", false)):
+			continue
+		_queue_practice_driver_release(driver)
+	return true
+
+func request_practice_driver_release(
+	driver: Dictionary,
+	tire_compound: String,
+	driving_style: String
+) -> bool:
+	if not is_practice_session() or practice_session_complete \
+	or bool(driver.get("practice_retired", false)) \
+	or str(driver.get("practice_state", "Box")) != "Box" \
+	or bool(driver.get("practice_queue_pending", false)) \
+	or bool(driver.get("practice_release_ordered", false)):
+		return false
+
+	driver["practice_requested_tire"] = _canonical_tire_compound(tire_compound)
+	driver["practice_requested_pace"] = driving_style
+	driver["practice_release_ordered"] = true
+	if practice_session_started:
+		_queue_practice_driver_release(driver)
+	else:
+		driver["practice_queue_pending"] = true
+	return true
+
+func request_practice_driver_recall(driver: Dictionary) -> bool:
+	if not is_practice_session() \
+	or str(driver.get("practice_state", "Box")) != "Em pista" \
+	or bool(driver.get("practice_retired", false)):
+		return false
+	driver["practice_recall_requested"] = true
+	return true
+
+func _queue_practice_driver_release(driver: Dictionary) -> void:
+	driver["practice_queue_pending"] = true
+	driver["practice_release_at"] = maxf(practice_time_elapsed, practice_next_release_at)
+	practice_next_release_at = float(driver["practice_release_at"]) + randf_range(
+		QUALI_RELEASE_COOLDOWN_MIN_SECONDS,
+		QUALI_RELEASE_COOLDOWN_MAX_SECONDS
+	)
+
+func _get_practice_pit_exit_progress() -> float:
+	var start_finish := fposmod(float(track.get("PontoLargada", 0.0)), 1.0)
+	var pit_exit := float(track.get("SaidaBox", start_finish))
+	if pit_exit < 0.0:
+		pit_exit = start_finish
+	var direction_sign := _get_track_direction_sign()
+	return fposmod((fposmod(pit_exit, 1.0) - start_finish) * direction_sign, 1.0)
+
+func _release_practice_driver(driver: Dictionary) -> void:
+	driver["practice_state"] = "Em pista"
+	driver["practice_queue_pending"] = false
+	driver["practice_release_ordered"] = false
+	driver["practice_release_at"] = -1.0
+	driver["practice_map_progress_origin"] = _get_practice_pit_exit_progress()
+	var is_ai := not bool(driver.get("manager_controlled", false))
+	var ai_stints: Array = driver.get("practice_ai_stints", [])
+	var ai_stint_index := int(driver.get("practice_ai_stint_index", 0))
+	if is_ai and ai_stint_index >= 0 and ai_stint_index < ai_stints.size():
+		var ai_stint: Dictionary = ai_stints[ai_stint_index]
+		driver["tire_compound"] = _canonical_tire_compound(
+			str(ai_stint.get("compound", "Medium"))
+		)
+		driver["estilo"] = str(ai_stint.get("style", "Normal"))
+		driver["practice_ai_laps_remaining"] = int(ai_stint.get("laps", 12))
+	else:
+		var requested_tire := str(driver.get("practice_requested_tire", ""))
+		if not requested_tire.is_empty():
+			driver["tire_compound"] = requested_tire
+		driver["estilo"] = str(driver.get(
+			"practice_requested_pace",
+			driver.get("estilo", "Normal")
+		))
+	driver["practice_tire_wear"] = 100.0
+	driver["practice_stint_laps"] = 0
+	driver["practice_lap_duration"] = _calculate_practice_lap_time(driver)
+
+func _get_practice_ai_weather_compound() -> String:
+	var ideal_compound := _get_ideal_compound_for_water(water_level)
+	if pending_weather_change == "RAIN_HEAVY" or rain_intensity >= 2.0 \
+	or ideal_compound == "Wet":
+		return "Wet"
+	if pending_weather_change == "RAIN_START" or rain_intensity > 0.0 \
+	or ideal_compound == "Inter":
+		return "Inter"
+	return "Dry"
+
+func _create_ai_practice_stint_plan() -> Array[Dictionary]:
+	var plan: Array[Dictionary] = []
+	var choice := randf()
+	var weather_compound := _get_practice_ai_weather_compound()
+	var low_grip := track_grip < 30.0
+	if weather_compound == "Wet":
+		if low_grip or rain_intensity >= 2.0:
+			plan.append({"compound": "Wet", "style": "Conservador", "laps": 16})
+			plan.append({"compound": "Wet", "style": "Normal", "laps": 10})
+		else:
+			plan.append({"compound": "Wet", "style": "Normal", "laps": 12})
+			plan.append({"compound": "Inter", "style": "Agressivo", "laps": 8})
+	elif weather_compound == "Inter":
+		if low_grip:
+			plan.append({"compound": "Inter", "style": "Conservador", "laps": 16})
+			plan.append({"compound": "Inter", "style": "Normal", "laps": 8})
+		elif pending_weather_change == "RAIN_STOP":
+			plan.append({"compound": "Inter", "style": "Normal", "laps": 10})
+			plan.append({"compound": "Medium", "style": "Conservador", "laps": 12})
+		elif choice < 0.5:
+			plan.append({"compound": "Inter", "style": "Conservador", "laps": 16})
+			plan.append({"compound": "Medium", "style": "Normal", "laps": 8})
+		elif choice < 0.8:
+			plan.append({"compound": "Inter", "style": "Normal", "laps": 12})
+			plan.append({"compound": "Soft", "style": "Agressivo", "laps": 2})
+		else:
+			plan.append({"compound": "Wet", "style": "Normal", "laps": 10})
+			plan.append({"compound": "Inter", "style": "Agressivo", "laps": 6})
+	elif low_grip:
+		plan.append({"compound": "Medium", "style": "Conservador", "laps": 18})
+		plan.append({"compound": "Hard", "style": "Normal", "laps": 12})
+	elif choice < 0.35:
+		plan.append({"compound": "Medium", "style": "Conservador", "laps": 20})
+		plan.append({"compound": "Medium", "style": "Normal", "laps": 12})
+	elif choice < 0.68:
+		plan.append({"compound": "Medium", "style": "Normal", "laps": 12})
+		plan.append({"compound": "Hard", "style": "Conservador", "laps": 14})
+	elif choice < 0.88:
+		plan.append({"compound": "Soft", "style": "Agressivo", "laps": 2})
+		plan.append({"compound": "Medium", "style": "Normal", "laps": 12})
+	else:
+		plan.append({"compound": "Hard", "style": "Conservador", "laps": 18})
+		plan.append({"compound": "Soft", "style": "Agressivo", "laps": 2})
+	return plan
+
+func _advance_practice_ai_pit_stops(elapsed: float) -> void:
+	for driver in active_quali_drivers:
+		if bool(driver.get("manager_controlled", false)) \
+		or bool(driver.get("practice_retired", false)) \
+		or str(driver.get("practice_state", "Box")) != "Box" \
+		or bool(driver.get("practice_queue_pending", false)):
+			continue
+		var ai_stints: Array = driver.get("practice_ai_stints", [])
+		var next_stint_index := int(driver.get("practice_ai_stint_index", 0))
+		if next_stint_index < 0 or next_stint_index >= ai_stints.size():
+			continue
+		var pit_time_left := float(driver.get("practice_ai_pit_time_left", 0.0))
+		if pit_time_left <= 0.0:
+			continue
+		pit_time_left = maxf(0.0, pit_time_left - elapsed)
+		driver["practice_ai_pit_time_left"] = pit_time_left
+		if pit_time_left == 0.0:
+			_queue_practice_driver_release(driver)
+
+func _start_qualifying_after_practice() -> void:
+	quali_phase = "Q1"
+	quali_time_elapsed = 0.0
+	quali_checker_flag = false
+	quali_total_elapsed_time = 0.0
+	track_condition_time_accumulator = 0.0
+	_reset_track_grip_for_session()
+	practice_session_complete = false
+	practice_session_started = false
+	practice_next_release_at = 0.0
+	practice_yellow_flag_time_left = 0.0
+	practice_red_flag_time_left = 0.0
+	_reset_safety_car_state()
+	session_best_sectors = {"s1": 999.0, "s2": 999.0, "s3": 999.0}
+	session_fastest_lap = {"driver": "", "time": 999.0}
+	for driver in active_quali_drivers:
+		driver["quali_state"] = "Box"
+		driver["timer_state"] = 0.0
+		driver["map_progress_origin"] = 0.0
+		driver["has_left_pits"] = false
+		driver["quali_retry_allowed"] = true
+		driver["force_in_lap"] = true
+		driver["quali_lap_duration"] = _get_base_track_lap_time() * 1.08
+		driver["pending_lap_time"] = 0.0
+		driver["progress"] = 0.0
+		driver["BestQualiTime"] = 999.0
+		driver["LastLapTime"] = 999.0
+		driver["best_personal_sectors"] = {"s1": 999.0, "s2": 999.0, "s3": 999.0}
+		driver["sector_colors"] = {"s1": "⬜", "s2": "⬜", "s3": "⬜"}
+	_queue_quali_drivers_for_phase()
+	race_logs.append(_tr("RACE_LOG_PRACTICE_COMPLETE"))
+
+func get_practice_speed_multiplier() -> float:
+	if practice_red_flag_time_left > 0.0 or safety_car_status == "RED_FLAG":
+		return 0.0
+	if practice_yellow_flag_time_left > 0.0 or safety_car_status == "YELLOW":
+		return 0.6
+	return 1.0
+
+func _apply_practice_tire_wear(driver: Dictionary) -> float:
+	var wear_multiplier := 1.0
+	match str(driver.get("estilo", "Normal")):
+		"Conservador":
+			wear_multiplier = 0.6
+		"Agressivo", "Ataque Máximo":
+			wear_multiplier = 1.6
+	var wear_loss := randf_range(2.5, 4.5) * wear_multiplier
+	var current_wear := float(driver.get("practice_tire_wear", 100.0))
+	var remaining_wear := clampf(current_wear - wear_loss, 0.0, 100.0)
+	driver["practice_tire_wear"] = remaining_wear
+	return remaining_wear
+
+func process_practice_tick(delta: float) -> void:
+	if not is_practice_session() or practice_session_complete \
+	or not practice_session_started or delta <= 0.0:
+		return
+	var tick_start_time := practice_time_elapsed
+	var remaining_session_time := PRACTICE_SESSION_DURATION_SECONDS - practice_time_elapsed
+	var elapsed := minf(delta, maxf(0.0, remaining_session_time))
+	practice_time_elapsed += elapsed
+	track_condition_time_accumulator += elapsed
+	while track_condition_time_accumulator >= 90.0:
+		var condition_events: Array = []
+		_process_weather_and_water_accumulation(condition_events)
+		race_logs.append_array(condition_events)
+		track_condition_time_accumulator -= 90.0
+
+	if practice_red_flag_time_left > 0.0:
+		practice_red_flag_time_left = maxf(0.0, practice_red_flag_time_left - elapsed)
+		if practice_red_flag_time_left == 0.0:
+			safety_car_status = "NONE"
+			race_logs.append(_tr("RACE_LOG_PRACTICE_GREEN"))
+	elif practice_yellow_flag_time_left > 0.0:
+		practice_yellow_flag_time_left = maxf(0.0, practice_yellow_flag_time_left - elapsed)
+		if practice_yellow_flag_time_left == 0.0:
+			safety_car_status = "NONE"
+			race_logs.append(_tr("RACE_LOG_PRACTICE_GREEN"))
+
+	_advance_practice_ai_pit_stops(elapsed)
+	if get_practice_speed_multiplier() > 0.0:
+		for driver in active_quali_drivers:
+			if bool(driver.get("practice_retired", false)):
+				continue
+			var driver_elapsed := elapsed
+			if str(driver.get("practice_state", "Box")) == "Box":
+				if not bool(driver.get("practice_queue_pending", false)):
+					continue
+				var release_at := float(driver.get("practice_release_at", -1.0))
+				if release_at < 0.0 or release_at > practice_time_elapsed:
+					continue
+				driver_elapsed = maxf(
+					0.0,
+					practice_time_elapsed - maxf(tick_start_time, release_at)
+				)
+				_release_practice_driver(driver)
+			if driver_elapsed <= 0.0:
+				continue
+			var lap_duration := maxf(
+				1.0,
+				float(driver.get("practice_lap_duration", 0.0))
+			)
+			if lap_duration <= 1.0:
+				lap_duration = _calculate_practice_lap_time(driver)
+			var speed_multiplier := get_practice_speed_multiplier()
+			driver["practice_progress"] = float(driver.get("practice_progress", 0.0)) \
+				+ driver_elapsed * speed_multiplier / lap_duration
+			while float(driver["practice_progress"]) >= 1.0:
+				driver["practice_progress"] = float(driver["practice_progress"]) - 1.0
+				var lap_time := _calculate_practice_lap_time(driver)
+				driver["practice_laps"] = int(driver.get("practice_laps", 0)) + 1
+				driver["practice_last_lap"] = lap_time
+				if lap_time < float(driver.get("practice_best_lap", 999.0)):
+					driver["practice_best_lap"] = lap_time
+				driver["practice_last_sectors"] = _calculate_lap_sectors(lap_time)
+				driver["practice_stint_laps"] = int(
+					driver.get("practice_stint_laps", 0)
+				) + 1
+				var is_ai := not bool(driver.get("manager_controlled", false))
+				var should_return_to_pits := bool(
+					driver.get("practice_recall_requested", false)
+				)
+				if is_ai:
+					var laps_remaining := int(
+						driver.get("practice_ai_laps_remaining", 0)
+					)
+					if laps_remaining > 0:
+						laps_remaining -= 1
+						driver["practice_ai_laps_remaining"] = laps_remaining
+					should_return_to_pits = should_return_to_pits or laps_remaining <= 0
+				_apply_practice_tire_wear(driver)
+				should_return_to_pits = should_return_to_pits \
+					or float(driver.get("practice_tire_wear", 100.0)) <= 15.0
+				driver["practice_lap_duration"] = _calculate_practice_lap_time(driver)
+				lap_duration = float(driver["practice_lap_duration"])
+				if should_return_to_pits:
+					driver["practice_state"] = "Box"
+					driver["practice_recall_requested"] = false
+					driver["practice_progress"] = 0.0
+					if is_ai:
+						driver["practice_ai_stints"] = _create_ai_practice_stint_plan()
+						driver["practice_ai_stint_index"] = 0
+						driver["practice_ai_laps_remaining"] = 0
+						driver["practice_ai_pit_time_left"] = randf_range(25.0, 40.0)
+					break
+			driver["practice_live_lap_duration"] = lap_duration
+
+	if not _practice_collision_already_triggered_this_tick():
+		_process_practice_collision(elapsed)
+
+	if practice_time_elapsed >= PRACTICE_SESSION_DURATION_SECONDS:
+		practice_time_elapsed = PRACTICE_SESSION_DURATION_SECONDS
+		practice_session_complete = true
+		practice_yellow_flag_time_left = 0.0
+		practice_red_flag_time_left = 0.0
+		safety_car_status = "NONE"
+		race_logs.append(_tr("RACE_LOG_PRACTICE_SESSION_END") % quali_phase)
+
+func _practice_collision_already_triggered_this_tick() -> bool:
+	return practice_red_flag_time_left > 0.0 or practice_yellow_flag_time_left > 0.0
+
+func _process_practice_collision(delta: float) -> void:
+	for index in range(active_quali_drivers.size()):
+		var first: Dictionary = active_quali_drivers[index]
+		if bool(first.get("practice_retired", false)) \
+		or str(first.get("practice_state", "Box")) != "Em pista":
+			continue
+		for other_index in range(index + 1, active_quali_drivers.size()):
+			var second: Dictionary = active_quali_drivers[other_index]
+			if bool(second.get("practice_retired", false)) \
+			or str(second.get("practice_state", "Box")) != "Em pista":
+				continue
+			var progress_gap := absf(
+				float(first.get("practice_progress", 0.0))
+				- float(second.get("practice_progress", 0.0))
+			)
+			progress_gap = minf(progress_gap, 1.0 - progress_gap)
+			if progress_gap > 0.002:
+				continue
+			if randf() >= 0.00002 * delta:
+				continue
+
+			var broken_driver: Dictionary = first if randf() < 0.5 else second
+			var other_driver: Dictionary = second if broken_driver == first else first
+			broken_driver["practice_retired"] = true
+			race_logs.append(_tr("RACE_LOG_PRACTICE_CRASH") % [
+				str(broken_driver.get("Nome", "")),
+				str(other_driver.get("Nome", ""))
+			])
+			if randf() < 0.30:
+				var roll := randf()
+				var grid_penalty := randi_range(1, 3) if roll < 0.60 else (
+					randi_range(4, 6) if roll < 0.90 else randi_range(7, 10)
+				)
+				other_driver["practice_grid_penalty"] = int(
+					other_driver.get("practice_grid_penalty", 0)
+				) + grid_penalty
+				penalty_logs.append(_tr("RACE_LOG_PRACTICE_GRID_PENALTY") % [
+					str(other_driver.get("Nome", "")),
+					grid_penalty
+				])
+
+			if randf() < 0.20:
+				safety_car_status = "RED_FLAG"
+				practice_red_flag_time_left = randf_range(30.0, 90.0)
+				race_logs.append(_tr("RACE_LOG_PRACTICE_RED_FLAG"))
+			else:
+				safety_car_status = "YELLOW"
+				practice_yellow_flag_time_left = randf_range(15.0, 30.0)
+				race_logs.append(_tr("RACE_LOG_PRACTICE_YELLOW_FLAG"))
+			return
 
 func _advance_quali_session() -> void:
 	quali_time_elapsed = 0.0
@@ -562,6 +1217,8 @@ func _advance_quali_session() -> void:
 			
 		for d in eliminated_drivers:
 			full_grid.append(d)
+
+		full_grid = _apply_practice_grid_penalties(full_grid)
 		
 		var pos_idx = 1
 		for d in full_grid:
@@ -577,10 +1234,40 @@ func _advance_quali_session() -> void:
 		race_drivers = full_grid.duplicate()
 		race_elapsed_time = 0.0
 		_reset_session_sectors_for_race()
-		# --- ZERA A ADERÊNCIA PARA O INÍCIO DA CORRIDA ---
-		if water_level <= 0.0:
-			track_grip = randf_range(0.0, 40.0)
+		_reset_track_grip_for_session()
 		race_logs.append(_tr("RACE_LOG_QUALI_COMPLETE"))
+
+func _reset_track_grip_for_session() -> void:
+	track_grip = randf_range(0.0, 40.0) if water_level <= 0.0 else 0.0
+
+func _apply_practice_grid_penalties(qualified_grid: Array) -> Array:
+	var grid_order: Array[Dictionary] = []
+	for index in range(qualified_grid.size()):
+		var driver: Dictionary = qualified_grid[index]
+		grid_order.append({
+			"driver": driver,
+			"original_position": index,
+			"penalty": maxi(0, int(driver.get("practice_grid_penalty", 0)))
+		})
+	grid_order.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var a_position := mini(
+			qualified_grid.size() - 1,
+			int(a["original_position"]) + int(a["penalty"])
+		)
+		var b_position := mini(
+			qualified_grid.size() - 1,
+			int(b["original_position"]) + int(b["penalty"])
+		)
+		if a_position != b_position:
+			return a_position < b_position
+		if int(a["penalty"]) != int(b["penalty"]):
+			return int(a["penalty"]) < int(b["penalty"])
+		return int(a["original_position"]) < int(b["original_position"])
+	)
+	var penalized_grid: Array = []
+	for item in grid_order:
+		penalized_grid.append(item["driver"])
+	return penalized_grid
 
 func _compare_lap_times(time_a: float, time_b: float, name_a: String, name_b: String) -> bool:
 	if time_a >= 900.0 and time_b >= 900.0: return name_a < name_b
@@ -752,9 +1439,17 @@ func process_lap() -> Dictionary:
 		
 		if bool(d.get("manager_controlled", false)):
 			var manager_requested_pit := bool(d.get("pit_requested", false))
-			needs_pit = remaining_laps > 0 and manager_requested_pit
+			var manager_pit_entry_pending := bool(
+				d.get("manager_pit_entry_pending", false)
+			)
+			needs_pit = remaining_laps > 0 and manager_requested_pit \
+				and manager_pit_entry_pending
 			if needs_pit:
-				var requested_compound := str(d.get("planned_pit_tire", d.get("pit_requested_tire", "")))
+				var requested_pit_plan: Dictionary = d.get("manager_pit_entry_plan", {})
+				var requested_compound := str(requested_pit_plan.get(
+					"target_compound",
+					d.get("planned_pit_tire", d.get("pit_requested_tire", ""))
+				))
 				target_compound = requested_compound if not requested_compound.is_empty() else compound
 				d["pit_requested"] = false
 				d["pit_requested_tire"] = ""
@@ -779,55 +1474,31 @@ func process_lap() -> Dictionary:
 				target_compound = _select_next_dry_compound(d, remaining_laps)
 			
 		if needs_pit:
+			var cached_pit_plan: Dictionary = d.get("manager_pit_entry_plan", {})
+			var has_cached_manager_pit_plan := bool(
+				d.get("manager_controlled", false)
+			) and not cached_pit_plan.is_empty()
 			d["is_in_pit"] = true
-			d["map_pit_lap"] = current_lap
-			d["map_pit_started_at"] = race_elapsed_time
-			d["map_pit_normal_lap_duration"] = _get_driver_lap_duration_for_map(d, base_track_lap)
-			d["map_pit_previous_tire_compound"] = str(d.get("tire_compound", compound))
-			d["map_pit_previous_tire_wear"] = float(d.get("tire_wear", 100.0))
+			if not has_cached_manager_pit_plan:
+				d["map_pit_lap"] = current_lap
+				d["map_pit_route_id"] = int(d.get("map_pit_route_id", 0)) + 1
+				d["map_pit_started_at"] = race_elapsed_time
+				d["map_pit_entry_progress"] = -1.0
+				d["map_pit_normal_lap_duration"] = _get_driver_lap_duration_for_map(d, base_track_lap)
+				d["map_pit_previous_tire_compound"] = str(d.get("tire_compound", compound))
+				d["map_pit_previous_tire_wear"] = float(d.get("tire_wear", 100.0))
 			d["pit_stops"] += 1
 			d["tire_wear"] = 100.0
 			d["stint_lap"] = 1
 			d["tire_compound"] = target_compound
 			_record_used_compound(d, target_compound)
-				
-			var track_pit_lane_loss: float = float(track.get("pit_loss_time", randf_range(20.0, 25.0)))
-			var team_name = str(d.get("Equipe", ""))
-			var team = Database._get_team_by_name(team_name)
-			
-			var car_power = float(team.get("Motor", 80)) * 0.35 + float(team.get("Aero", 80)) * 0.40 + float(team.get("Chassi", 80)) * 0.25
-			var normalized_power = clamp((car_power - 60.0) / 40.0, 0.0, 1.0)
-			var base_stop_duration = lerp(3.0, 1.8, normalized_power) + randf_range(-0.1, 0.1)
-			base_stop_duration = clamp(base_stop_duration, 1.8, 3.0)
-			
-			var team_morale = float(d.get("Moral", 75.0))
-			var error_chance = clamp(0.12 - (team_morale * 0.001), 0.01, 0.18)
-			var pit_error_msg = ""
-			
-			if randf() < error_chance:
-				var extra_time = randf_range(2.5, 5.0)
-				base_stop_duration += extra_time
-				pit_error_msg = _tr("RACE_LOG_PIT_ERROR") % str(snapped(extra_time, 0.1))
-				
-			var pit_lap_neutralization_multiplier: float = 1.0
-			var pit_lane_loss_multiplier: float = 1.0
-			match safety_car_status:
-				"SC":
-					pit_lap_neutralization_multiplier = 1.45
-					pit_lane_loss_multiplier = 0.4
-				"VSC":
-					pit_lap_neutralization_multiplier = 1.25
-					pit_lane_loss_multiplier = 0.7
-				"YELLOW":
-					pit_lap_neutralization_multiplier = 1.15
-					pit_lane_loss_multiplier = 0.85
-			var effective_pit_lane_loss: float = track_pit_lane_loss * pit_lane_loss_multiplier
-			var served_penalty_seconds := _serve_pending_time_penalties(d)
-			var total_pit_time_loss: float = effective_pit_lane_loss + base_stop_duration + served_penalty_seconds
-			
-			# Penalidades de aderência e chuva aplicadas no pit lap base
-			var pit_lap_base: float = (base_track_lap + _calculate_tire_lap_delta(target_compound, 1)) * get_track_condition_lap_time_multiplier() * pit_lap_neutralization_multiplier
-			var lap_time: float = pit_lap_base + total_pit_time_loss + randf_range(-0.2, 0.2)
+			var pit_plan := cached_pit_plan if has_cached_manager_pit_plan \
+				else _create_pit_stop_plan(d, target_compound)
+			var base_stop_duration := float(pit_plan.get("base_stop_duration", 0.0))
+			var pit_error_msg := str(pit_plan.get("error", ""))
+			var total_pit_time_loss := float(pit_plan.get("total_pit_time_loss", 0.0))
+			var pit_lap_base := float(pit_plan.get("pit_lap_base", base_track_lap))
+			var lap_time := float(pit_plan.get("lap_time", pit_lap_base + total_pit_time_loss))
 			d["map_pit_stop_duration"] = total_pit_time_loss
 			d["map_pit_lap_duration"] = lap_time
 			
@@ -843,6 +1514,9 @@ func process_lap() -> Dictionary:
 				"pit_loss": str(snapped(total_pit_time_loss, 0.1)),
 				"error": pit_error_msg
 			})
+			if bool(d.get("manager_controlled", false)):
+				d["manager_pit_entry_pending"] = false
+				d.erase("manager_pit_entry_plan")
 		else:
 			var team_name = str(d.get("Equipe", ""))
 			var team = Database._get_team_by_name(team_name)
@@ -858,31 +1532,7 @@ func process_lap() -> Dictionary:
 			var degradation_step := float(d.get("tire_degradation_per_5pct", 0.07))
 			var tire_degradation: float = floorf(tire_wear_percent / 5.0) * degradation_step
 			
-			var compound_weather_penalty = 0.0
-			#Muita chuva
-			if water_level >= 50.0:
-				if compound == "Wet":
-					compound_weather_penalty = 0.0
-				elif compound == "Inter":
-					compound_weather_penalty = 3.0
-				else:
-					compound_weather_penalty = 15.0
-			#Chuva fraca
-			elif water_level >= 16.0 and water_level < 50.0:
-				if compound == "inter":
-					compound_weather_penalty = 0.0
-				elif compound == "Wet":
-					compound_weather_penalty = 3.0
-				else:
-					compound_weather_penalty = 7.0
-			#Pista seca
-			else:
-				if compound == "Inter":
-					compound_weather_penalty = 6.0
-				elif compound == "Wet":
-					compound_weather_penalty = 8.5
-				else:
-					compound_weather_penalty = 0.0
+			var compound_weather_penalty := _get_compound_weather_penalty(compound)
 				
 			var morale_time_modifier = (50.0 - float(d.get("Moral", 75))) * 0.003
 			
@@ -936,6 +1586,7 @@ func process_lap() -> Dictionary:
 		if roll < 0.35:
 			safety_car_status = "SC"
 			safety_car_laps_left = randi_range(2, 3)
+			initialize_safety_car_state()
 			lap_events.append(_tr("RACE_EVENT_SC") + " (" + str(incident_sector) + ")")
 		elif roll < 0.60:
 			safety_car_status = "VSC"
@@ -978,17 +1629,8 @@ func process_lap() -> Dictionary:
 				active_order.insert(minimum_position, driver)
 
 		race_drivers = active_order + retired_order
-		var current_accumulated_gap = 0.00
-		for i in range(race_drivers.size()):
-			if race_drivers[i]["Status"] == "Na Pista":
-				if i == 0:
-					race_drivers[i]["TempoTotal"] = race_drivers[0]["TempoTotal"]
-				else:
-					var delta = randf_range(0.150, 0.380)
-					current_accumulated_gap += delta
-					race_drivers[i]["TempoTotal"] = race_drivers[0]["TempoTotal"] + current_accumulated_gap
 
-	if flag_at_lap_start in ["SC", "VSC", "YELLOW"] and safety_car_status == flag_at_lap_start:
+	if flag_at_lap_start in ["VSC", "YELLOW"] and safety_car_status == flag_at_lap_start:
 		safety_car_laps_left -= 1
 		if safety_car_laps_left <= 0:
 			safety_car_status = "NONE"
@@ -1441,6 +2083,32 @@ func _calculate_simulated_lap_time(driver_dict: Dictionary) -> float:
 	
 	return (base_track_time + time_modifier + random_variance) * get_track_condition_lap_time_multiplier()
 
+func _calculate_practice_lap_time(driver_dict: Dictionary) -> float:
+	var neutral_driver := driver_dict.duplicate(false)
+	neutral_driver["estilo"] = "Normal"
+	var lap_time := _calculate_simulated_lap_time(neutral_driver)
+	var compound := _canonical_tire_compound(
+		str(driver_dict.get("tire_compound", "Medium"))
+	)
+	match compound:
+		"Soft":
+			lap_time -= 0.6
+		"Hard":
+			lap_time += 0.5
+	var tire_wear := clampf(
+		float(driver_dict.get("practice_tire_wear", 100.0)),
+		0.0,
+		100.0
+	)
+	lap_time += (100.0 - tire_wear) * 0.02
+	lap_time += _get_compound_weather_penalty(compound)
+	match str(driver_dict.get("estilo", "Normal")):
+		"Conservador":
+			lap_time *= 1.006
+		"Agressivo", "Ataque Máximo":
+			lap_time *= 0.994
+	return maxf(1.0, lap_time)
+
 # Atualiza os tempos de volta do piloto na classificação
 func record_driver_quali_lap(driver_dict: Dictionary, lap_time: float) -> void:
 	# 1. Atualiza sempre a última volta realizada
@@ -1595,6 +2263,101 @@ func _get_driver_lap_duration_for_map(driver: Dictionary, fallback: float) -> fl
 		duration = fallback
 	return maxf(1.0, duration)
 
+func _create_pit_stop_plan(driver: Dictionary, target_compound: String) -> Dictionary:
+	var default_pit_loss := randf_range(20.0, 25.0)
+	var track_pit_lane_loss := float(track.get("pit_loss_time", default_pit_loss))
+	var team: Dictionary = Database._get_team_by_name(str(driver.get("Equipe", "")))
+	var car_power := float(team.get("Motor", 80.0)) * 0.35 \
+		+ float(team.get("Aero", 80.0)) * 0.40 \
+		+ float(team.get("Chassi", 80.0)) * 0.25
+	var normalized_power := clampf((car_power - 60.0) / 40.0, 0.0, 1.0)
+	var base_stop_duration := clampf(
+		lerpf(3.0, 1.8, normalized_power) + randf_range(-0.1, 0.1),
+		1.8,
+		3.0
+	)
+	var team_morale := float(driver.get("Moral", 75.0))
+	var error_chance := clampf(0.12 - team_morale * 0.001, 0.01, 0.18)
+	var pit_error_msg := ""
+	if randf() < error_chance:
+		var extra_time := randf_range(2.5, 5.0)
+		base_stop_duration += extra_time
+		pit_error_msg = _tr("RACE_LOG_PIT_ERROR") % str(snapped(extra_time, 0.1))
+
+	var pit_lap_neutralization_multiplier := 1.0
+	var pit_lane_loss_multiplier := 1.0
+	match safety_car_status:
+		"SC":
+			pit_lap_neutralization_multiplier = 1.45
+			pit_lane_loss_multiplier = 0.4
+		"VSC":
+			pit_lap_neutralization_multiplier = 1.25
+			pit_lane_loss_multiplier = 0.7
+		"YELLOW":
+			pit_lap_neutralization_multiplier = 1.15
+			pit_lane_loss_multiplier = 0.85
+	var effective_pit_lane_loss := track_pit_lane_loss * pit_lane_loss_multiplier
+	var served_penalty_seconds := _serve_pending_time_penalties(driver)
+	var total_pit_time_loss := effective_pit_lane_loss + base_stop_duration \
+		+ served_penalty_seconds
+	var pit_lap_base := (
+		_get_base_track_lap_time() + _calculate_tire_lap_delta(target_compound, 1)
+	) * get_track_condition_lap_time_multiplier() * pit_lap_neutralization_multiplier
+	var lap_time := pit_lap_base + total_pit_time_loss + randf_range(-0.2, 0.2)
+	return {
+		"target_compound": target_compound,
+		"base_stop_duration": base_stop_duration,
+		"error": pit_error_msg,
+		"total_pit_time_loss": total_pit_time_loss,
+		"pit_lap_base": pit_lap_base,
+		"lap_time": lap_time
+	}
+
+func register_manager_pit_entry(
+	driver: Dictionary,
+	entry_progress_total: float,
+	crossing_time: float
+) -> bool:
+	if not bool(driver.get("manager_controlled", false)) \
+	or str(driver.get("Status", "")) != "Na Pista" \
+	or not bool(driver.get("pit_requested", false)) \
+	or bool(driver.get("manager_pit_entry_pending", false)) \
+	or bool(driver.get("is_in_pit", false)) \
+	or bool(driver.get("race_finished", false)) \
+	or pending_red_flag_modal \
+	or current_lap >= total_laps - 1 \
+	or not _get_pending_drive_through(driver).is_empty():
+		return false
+
+	var entry_anchor := float(track.get("EntradaBox", -1.0))
+	if entry_anchor < 0.0:
+		return false
+	var target_compound := _canonical_tire_compound(str(driver.get(
+		"planned_pit_tire",
+		driver.get("pit_requested_tire", "")
+	)))
+	if not ["Soft", "Medium", "Hard", "Inter", "Wet"].has(target_compound):
+		return false
+
+	var normal_lap_duration := _get_driver_lap_duration_for_map(
+		driver,
+		_get_base_track_lap_time()
+	)
+	var pit_plan := _create_pit_stop_plan(driver, target_compound)
+	driver["manager_pit_entry_pending"] = true
+	driver["manager_pit_entry_plan"] = pit_plan
+	driver["map_pit_lap"] = maxi(0, current_lap)
+	driver["map_pit_route_id"] = int(driver.get("map_pit_route_id", 0)) + 1
+	driver["map_pit_entry_progress"] = fposmod(entry_anchor, 1.0)
+	driver["map_pit_started_at"] = maxf(0.0, crossing_time)
+	driver["map_pit_normal_lap_duration"] = normal_lap_duration
+	driver["map_pit_stop_duration"] = float(pit_plan["total_pit_time_loss"])
+	driver["map_pit_lap_duration"] = float(pit_plan["lap_time"])
+	driver["map_pit_previous_tire_compound"] = str(driver.get("tire_compound", "Medium"))
+	driver["map_pit_previous_tire_wear"] = float(driver.get("tire_wear", 100.0))
+	driver["is_in_pit"] = true
+	return true
+
 func request_manager_pit_stop(driver_name: String, tire_compound: String = "", driving_style: String = "") -> bool:
 	for driver in race_drivers:
 		if str(driver.get("Nome", "")).strip_edges().to_lower() != driver_name.strip_edges().to_lower():
@@ -1605,12 +2368,14 @@ func request_manager_pit_stop(driver_name: String, tire_compound: String = "", d
 		if bool(driver.get("race_finished", false)):
 			pit_logs.append(_tr("RACE_LOG_PIT_UNAVAILABLE") % driver_name)
 			return false
-		if current_lap == 0:
+		if current_lap == 0 and not is_race_running:
 			return confirm_manager_pre_race_strategy(driver_name, tire_compound, driving_style)
 		if pending_red_flag_modal:
 			return confirm_manager_pre_race_strategy(driver_name, tire_compound, driving_style)
 		if bool(driver.get("is_in_pit", false)):
 			pit_logs.append(_tr("RACE_LOG_PIT_ALREADY") % driver_name)
+			return false
+		if bool(driver.get("pit_requested", false)):
 			return false
 		if current_lap >= total_laps - 1:
 			pit_logs.append(_tr("RACE_LOG_PIT_LAST_LAP") % driver_name)

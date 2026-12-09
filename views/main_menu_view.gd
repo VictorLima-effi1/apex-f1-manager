@@ -208,9 +208,9 @@ func build_ui() -> void:
 	var footer = Label.new()
 	footer.text = "v0.1.2 • Apex F1 SimEngine"
 	footer.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	footer.position = Vector2(-152, -35)
-	footer.add_theme_font_size_override("font_size", 11)
-	footer.add_theme_color_override("font_color", Color("#475569"))
+	footer.position = Vector2(-160, -35)
+	footer.add_theme_font_size_override("font_size", 12)
+	footer.add_theme_color_override("font_color", Color("516176ff"))
 	add_child(footer)
 
 func _create_styled_button(text: String, callable: Callable) -> Button:

@@ -296,6 +296,7 @@ func _advance_gp() -> void:
 		
 	Database.race_finished = false
 	Database.active_engine = null
+	Database.active_engine_state.clear()
 	switch_view("dashboard")
 
 func _on_save_game_pressed() -> void:
@@ -304,7 +305,16 @@ func _on_save_game_pressed() -> void:
 		_show_bottom_popup("💾 Jogo salvo com sucesso!")
 	)
 
-func _show_bottom_popup(msg: String) -> void:
+func _on_auto_save_shortcut() -> void:
+	if not Database.has_active_save:
+		_show_bottom_popup(Database.tr_text("HOTKEY_NO_ACTIVE_SAVE"), Color("#f59e0b"))
+		return
+	if Database.save_auto_save():
+		_show_bottom_popup(Database.tr_text("HOTKEY_AUTOSAVE_COMPLETE"))
+	else:
+		_show_bottom_popup(Database.tr_text("HOTKEY_AUTOSAVE_FAILED"), Color("#ef4444"))
+
+func _show_bottom_popup(msg: String, accent_color: Color = Color("#22c55e")) -> void:
 	var old_popup = get_node_or_null("SaveToastPopup")
 	if old_popup:
 		old_popup.queue_free()
@@ -315,7 +325,7 @@ func _show_bottom_popup(msg: String) -> void:
 	var style = StyleBoxFlat.new()
 	style.bg_color = Color(0.08, 0.11, 0.16, 0.95)
 	style.border_width_left = 4
-	style.border_color = Color("#22c55e")
+	style.border_color = accent_color
 	style.set_corner_radius_all(6)
 	style.shadow_size = 14
 	style.shadow_color = Color(0, 0, 0, 0.5)
@@ -357,12 +367,119 @@ func _show_bottom_popup(msg: String) -> void:
 
 # --- CAPTURA E MODAL DE TECLA ESC ---
 
+func _input(event: InputEvent) -> void:
+	if not event is InputEventKey:
+		return
+	var key_event := event as InputEventKey
+	if key_event.keycode != KEY_SPACE:
+		return
+	if _is_text_entry_focused():
+		return
+	if not is_instance_valid(current_view_node) \
+	or not current_view_node.has_method("handle_keyboard_shortcut"):
+		return
+
+	var focused_control := get_viewport().gui_get_focus_owner()
+	if focused_control != null and not current_view_node.is_ancestor_of(focused_control):
+		return
+	if key_event.pressed and not key_event.echo:
+		var shortcut_handled: bool = bool(
+			current_view_node.call("handle_keyboard_shortcut", key_event)
+		)
+		if not shortcut_handled:
+			return
+	get_viewport().set_input_as_handled()
+
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		var key_event := event as InputEventKey
+		if _is_text_entry_focused():
+			if key_event.is_action_pressed("ui_cancel"):
+				if is_instance_valid(esc_modal):
+					_close_esc_modal()
+				else:
+					_show_esc_pause_modal()
+				get_viewport().set_input_as_handled()
+			return
+
+		if key_event.ctrl_pressed and key_event.keycode == KEY_S:
+			_on_save_game_pressed()
+			get_viewport().set_input_as_handled()
+			return
+
+		if key_event.is_action_pressed("tab_dashboard"):
+			switch_view("dashboard")
+		elif key_event.is_action_pressed("tab_race"):
+			switch_view("race")
+		elif key_event.is_action_pressed("tab_dev"):
+			switch_view("dev")
+		elif key_event.is_action_pressed("tab_market"):
+			switch_view("market")
+		elif key_event.is_action_pressed("tab_editor"):
+			switch_view("team" if Database.game_mode == "manager" else "editor")
+		elif key_event.is_action_pressed("tab_history"):
+			switch_view("history")
+		elif key_event.keycode == KEY_S:
+			_on_auto_save_shortcut()
+		elif is_instance_valid(current_view_node) \
+		and current_view_node.has_method("handle_keyboard_shortcut") \
+		and current_view_node.call("handle_keyboard_shortcut", key_event):
+			get_viewport().set_input_as_handled()
+			return
+		elif key_event.keycode in [KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT]:
+			if _scroll_current_view(key_event.keycode):
+				get_viewport().set_input_as_handled()
+				return
+
+		if key_event.is_action_pressed("ui_cancel"):
+			if is_instance_valid(esc_modal):
+				_close_esc_modal()
+			else:
+				_show_esc_pause_modal()
+			get_viewport().set_input_as_handled()
+			return
+
+		if key_event.is_action_pressed("tab_dashboard") \
+		or key_event.is_action_pressed("tab_race") \
+		or key_event.is_action_pressed("tab_dev") \
+		or key_event.is_action_pressed("tab_market") \
+		or key_event.is_action_pressed("tab_editor") \
+		or key_event.is_action_pressed("tab_history") \
+		or key_event.keycode == KEY_S:
+			get_viewport().set_input_as_handled()
 	if event.is_action_pressed("ui_cancel"):
 		if is_instance_valid(esc_modal):
 			_close_esc_modal()
 		else:
 			_show_esc_pause_modal()
+
+func _is_text_entry_focused() -> bool:
+	var focused_control := get_viewport().gui_get_focus_owner()
+	return focused_control is LineEdit or focused_control is TextEdit
+
+func _scroll_current_view(keycode: int) -> bool:
+	if not is_instance_valid(current_view_node):
+		return false
+	var scroll_containers := find_children("*", "ScrollContainer", true, false)
+	var mouse_position := get_viewport().get_mouse_position()
+	var candidates: Array[ScrollContainer] = []
+	for node in scroll_containers:
+		if node is ScrollContainer and node.is_visible_in_tree():
+			candidates.append(node)
+	candidates.sort_custom(func(a: ScrollContainer, b: ScrollContainer) -> bool:
+		return a.get_global_rect().has_point(mouse_position) \
+			and not b.get_global_rect().has_point(mouse_position)
+	)
+	for scroll_container in candidates:
+		var horizontal := keycode in [KEY_LEFT, KEY_RIGHT]
+		var bar: Range = scroll_container.get_h_scroll_bar() if horizontal else scroll_container.get_v_scroll_bar()
+		var maximum := maxf(0.0, bar.max_value - bar.page)
+		if maximum <= 0.0:
+			continue
+		var direction := -1.0 if keycode in [KEY_UP, KEY_LEFT] else 1.0
+		bar.value = clampf(bar.value + direction * maxf(120.0, bar.page * 0.75), 0.0, maximum)
+		return true
+	return false
 
 func _show_esc_pause_modal() -> void:
 	_close_esc_modal()

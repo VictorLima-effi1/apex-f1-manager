@@ -6,6 +6,323 @@ const RaceViewScript = preload("res://views/race_view.gd")
 func suite_name() -> String:
 	return "race_progress_and_qualifying"
 
+func test_free_practice_sessions_run_for_one_hour_and_advance_to_qualifying() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.track = {
+		"PontoLargada": 0.0,
+		"ComprimentoKM": 5.0,
+		"VelocidadeMediaKMH": 180.0
+	}
+	race_engine.quali_phase = "FP1"
+	race_engine.active_quali_drivers = [{
+		"Nome": "Practice Driver",
+		"Equipe": "Ferrari",
+		"ovr": 80.0,
+		"manager_controlled": false,
+		"practice_state": "Box",
+		"practice_lap_duration": 100.0,
+		"practice_best_lap": 999.0,
+		"practice_progress": 0.0,
+		"practice_laps": 0,
+		"practice_retired": false,
+		"BestQualiTime": 999.0
+	}]
+
+	race_engine.process_practice_tick(1.0)
+	assert_true(
+		str(race_engine.active_quali_drivers[0]["practice_state"]) == "Box"
+		and int(race_engine.active_quali_drivers[0]["practice_laps"]) == 0,
+		"Drivers should remain in the pits until the practice session starts"
+	)
+	assert_true(race_engine.start_practice_session(), "Practice should start")
+	race_engine.process_practice_tick(3599.0)
+	assert_true(
+		not race_engine.is_practice_session_complete(),
+		"Practice should remain active until one full simulation hour passes"
+	)
+	race_engine.process_practice_tick(1.0)
+	assert_true(
+		race_engine.is_practice_session_complete(),
+		"Practice should end after exactly 3600 simulation seconds"
+	)
+	assert_true(
+		int(race_engine.active_quali_drivers[0]["practice_laps"]) > 0,
+		"Practice laps should be recorded"
+	)
+	assert_true(
+		float(race_engine.active_quali_drivers[0]["BestQualiTime"]) == 999.0,
+		"Practice results must not populate qualifying lap times"
+	)
+
+	race_engine.track_grip = 73.0
+	assert_true(race_engine.advance_practice_session(), "FP1 should advance to FP2")
+	assert_true(race_engine.quali_phase == "FP2", "The next session should be FP2")
+	assert_true(
+		int(race_engine.active_quali_drivers[0]["practice_laps"]) == 0,
+		"Each practice session should have an independent lap count"
+	)
+	assert_true(
+		str(race_engine.active_quali_drivers[0]["practice_state"]) == "Box",
+		"The next practice session should put drivers back in the pits"
+	)
+	assert_true(
+		is_equal_approx(race_engine.track_grip, 73.0),
+		"Grip should carry over from FP1 to FP2"
+	)
+	race_engine.practice_session_complete = true
+	assert_true(race_engine.advance_practice_session(), "FP2 should advance to FP3")
+	assert_true(
+		is_equal_approx(race_engine.track_grip, 73.0),
+		"Grip should carry over from FP2 to FP3"
+	)
+	race_engine.track_grip = 75.0
+	race_engine.practice_session_complete = true
+	assert_true(race_engine.advance_practice_session(), "FP3 should advance to Q1")
+	assert_true(race_engine.quali_phase == "Q1", "Qualifying should begin after FP3")
+	assert_true(
+		race_engine.track_grip >= 0.0 and race_engine.track_grip <= 40.0,
+		"Grip should reset to its session baseline when qualifying starts"
+	)
+
+func test_track_grip_resets_again_when_race_starts() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.quali_phase = "Q3"
+	race_engine.track_grip = 75.0
+	race_engine.water_level = 10.0
+
+	race_engine._advance_quali_session()
+
+	assert_true(
+		race_engine.quali_phase == "FINISHED"
+		and is_equal_approx(race_engine.track_grip, 0.0),
+		"Grip should reset again for the race, including on a wet track"
+	)
+
+func test_practice_releases_ai_and_manager_drivers_after_session_start() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.track = {
+		"PontoLargada": 0.0,
+		"SaidaBox": 0.1,
+		"ComprimentoKM": 5.0,
+		"VelocidadeMediaKMH": 180.0
+	}
+	race_engine.quali_phase = "FP1"
+	var ai_driver := {
+		"Nome": "AI Driver",
+		"Equipe": "McLaren",
+		"manager_controlled": false,
+		"practice_state": "Box",
+		"practice_lap_duration": 1000.0,
+		"practice_progress": 0.0,
+		"practice_laps": 0,
+		"practice_retired": false
+	}
+	var manager_driver := {
+		"Nome": "Manager Driver",
+		"Equipe": "Ferrari",
+		"manager_controlled": true,
+		"practice_state": "Box",
+		"practice_lap_duration": 1000.0,
+		"practice_progress": 0.0,
+		"practice_laps": 0,
+		"practice_retired": false,
+		"tire_wear": 100.0
+	}
+	race_engine.active_quali_drivers = [ai_driver, manager_driver]
+
+	assert_true(
+		race_engine.request_practice_driver_release(manager_driver, "Hard", "Agressivo"),
+		"The Manager should be able to queue a driver before the session starts"
+	)
+	assert_true(race_engine.start_practice_session(), "Practice should start")
+	var manager_release_at := float(manager_driver["practice_release_at"])
+	var restored_engine = RaceEngineScript.new()
+	restored_engine.restore_state(race_engine.serialize_state())
+	var restored_ai_driver: Dictionary = restored_engine.active_quali_drivers[0]
+	var restored_manager_driver: Dictionary = restored_engine.active_quali_drivers[1]
+	assert_true(
+		restored_engine.practice_session_started
+		and bool(restored_manager_driver["practice_queue_pending"]),
+		"Practice release queue state should survive saving and loading"
+	)
+	restored_engine.process_practice_tick(manager_release_at + 1.0)
+
+	assert_true(
+		str(restored_ai_driver["practice_state"]) == "Em pista"
+		and str(restored_manager_driver["practice_state"]) == "Em pista",
+		"Queued AI and Manager drivers should be released once their queue time arrives"
+	)
+	var ai_stints: Array = restored_ai_driver["practice_ai_stints"]
+	assert_true(
+		ai_stints.size() >= 2
+		and str(restored_ai_driver["tire_compound"]) == str(ai_stints[0]["compound"]),
+		"Each AI driver should follow an internal multi-stint plan"
+	)
+	assert_true(
+		str(restored_manager_driver["tire_compound"]) == "Hard"
+		and str(restored_manager_driver["estilo"]) == "Agressivo",
+		"The selected practice tire and pace should be applied on pit release"
+	)
+	assert_true(
+		float(restored_manager_driver["practice_progress"])
+			< float(restored_ai_driver["practice_progress"]),
+		"Drivers released later should cover less distance during the same simulation interval"
+	)
+	assert_true(
+		restored_engine.request_practice_driver_recall(restored_manager_driver),
+		"The Manager should be able to recall a driver from practice"
+	)
+	restored_manager_driver["practice_progress"] = 0.99
+	restored_ai_driver["practice_progress"] = 0.01
+	restored_engine.process_practice_tick(20.0)
+	assert_true(
+		str(restored_manager_driver["practice_state"]) == "Box"
+		and not bool(restored_manager_driver["practice_recall_requested"]),
+		"A recalled driver should return to the pits after completing its lap"
+	)
+	assert_true(
+		float(restored_manager_driver["practice_tire_wear"]) < 100.0
+		and float(restored_manager_driver["tire_wear"]) == 100.0,
+		"Practice laps should consume separate tire wear without changing race tire state"
+	)
+	restored_ai_driver["practice_progress"] = 0.99
+	restored_ai_driver["practice_lap_duration"] = 100.0
+	restored_ai_driver["practice_ai_laps_remaining"] = 1
+	restored_engine.water_level = 8.0
+	restored_engine.rain_intensity = 1.0
+	restored_engine.process_practice_tick(2.0)
+	var updated_ai_stints: Array = restored_ai_driver["practice_ai_stints"]
+	assert_true(
+		str(restored_ai_driver["practice_state"]) == "Box"
+		and int(restored_ai_driver["practice_ai_stint_index"]) == 0
+		and float(restored_ai_driver["practice_ai_pit_time_left"]) > 0.0
+		and str(updated_ai_stints[0]["compound"]) == "Inter",
+		"AI drivers should select a new stint based on current rain conditions"
+	)
+	var ai_pit_time := float(restored_ai_driver["practice_ai_pit_time_left"])
+	restored_engine.process_practice_tick(ai_pit_time + 1.0)
+	assert_true(
+		str(restored_ai_driver["practice_state"]) == "Em pista"
+		and float(restored_ai_driver["practice_tire_wear"]) == 100.0
+		and str(restored_ai_driver["tire_compound"]) == str(updated_ai_stints[0]["compound"]),
+		"AI drivers should start the next stint on fresh tires after the pit stop"
+	)
+
+func test_practice_tire_wear_matches_preseason_style_factors() -> void:
+	var race_engine = RaceEngineScript.new()
+	var normal_driver := {"estilo": "Normal", "practice_tire_wear": 100.0}
+	var conservative_driver := {
+		"estilo": "Conservador",
+		"practice_tire_wear": 100.0
+	}
+	var aggressive_driver := {
+		"estilo": "Agressivo",
+		"practice_tire_wear": 100.0
+	}
+
+	var normal_wear := race_engine._apply_practice_tire_wear(normal_driver)
+	var conservative_wear := race_engine._apply_practice_tire_wear(conservative_driver)
+	var aggressive_wear := race_engine._apply_practice_tire_wear(aggressive_driver)
+	assert_true(
+		normal_wear >= 95.5 and normal_wear <= 97.5
+		and conservative_wear >= 97.3 and conservative_wear <= 98.5
+		and aggressive_wear >= 92.8 and aggressive_wear <= 96.0,
+		"Practice tire degradation should use the same pace multipliers as preseason"
+	)
+	race_engine.water_level = 25.0
+	assert_true(
+		race_engine._get_compound_weather_penalty("Inter") == 0.0,
+		"Intermediate tires should have no weather penalty on a damp track"
+	)
+
+func test_practice_ai_strategy_considers_track_and_weather_conditions() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.water_level = 8.0
+	race_engine.rain_intensity = 1.0
+	assert_true(
+		race_engine._get_practice_ai_weather_compound() == "Inter",
+		"Active light rain should favor intermediate tires even at low water levels"
+	)
+	race_engine.rain_intensity = 2.2
+	assert_true(
+		race_engine._get_practice_ai_weather_compound() == "Wet",
+		"Heavy rain should favor wet tires before the water level reaches 50 percent"
+	)
+	race_engine.rain_intensity = 0.0
+	race_engine.pending_weather_change = "RAIN_START"
+	assert_true(
+		race_engine._get_practice_ai_weather_compound() == "Inter",
+		"An incoming rain forecast should influence the next stint"
+	)
+	race_engine.pending_weather_change = "NONE"
+	race_engine.track_grip = 20.0
+	var low_grip_plan := race_engine._create_ai_practice_stint_plan()
+	assert_true(
+		str(low_grip_plan[0]["style"]) == "Conservador",
+		"Low track grip should make the AI choose a more conservative stint"
+	)
+
+func test_practice_tire_column_displays_remaining_wear() -> void:
+	var race_view = RaceViewScript.new()
+	var race_engine = RaceEngineScript.new()
+	var race_grid := GridContainer.new()
+	race_view.engine = race_engine
+	race_view.race_grid_node = race_grid
+	race_engine.active_quali_drivers = [{
+		"Nome": "Practice Driver",
+		"Equipe": "Williams",
+		"tire_compound": "Medium",
+		"practice_tire_wear": 63.6,
+		"practice_best_lap": 999.0,
+		"practice_last_lap": 999.0,
+		"practice_laps": 0,
+		"practice_state": "Box",
+		"practice_queue_pending": false,
+		"practice_retired": false
+	}]
+
+	race_view._render_practice_grid()
+	var tire_cell := race_grid.get_child(12) as Label
+	var tire_cell_text := tire_cell.text if tire_cell != null else "<missing>"
+	assert_true(
+		tire_cell != null and tire_cell.text.ends_with("64%"),
+		"The practice tire column should show the rounded remaining wear; got %s"
+			% tire_cell_text
+	)
+	race_view.free()
+	race_grid.free()
+
+func test_practice_grid_penalties_change_the_starting_order() -> void:
+	var race_engine = RaceEngineScript.new()
+	var first := {"Nome": "First", "practice_grid_penalty": 0}
+	var second := {"Nome": "Second", "practice_grid_penalty": 1}
+	var third := {"Nome": "Third", "practice_grid_penalty": 0}
+	var fourth := {"Nome": "Fourth", "practice_grid_penalty": 0}
+
+	var penalized_grid: Array = race_engine._apply_practice_grid_penalties(
+		[first, second, third, fourth]
+	)
+	assert_true(
+		str(penalized_grid[1]["Nome"]) == "Third"
+		and str(penalized_grid[2]["Nome"]) == "Second",
+		"A one-place penalty should move a driver behind the next unpenalized qualifier"
+	)
+
+func test_saved_race_state_is_only_reused_for_its_track() -> void:
+	var race_view = RaceViewScript.new()
+	var current_track := {"Nome": "Current GP", "PontoLargada": 0.1}
+	var saved_track := {"Nome": "Current GP", "PontoLargada": 0.1}
+	var previous_track := {"Nome": "Previous GP", "PontoLargada": 0.4}
+
+	assert_true(
+		race_view._tracks_match(saved_track, current_track),
+		"A save from the current track should be resumable"
+	)
+	assert_true(
+		not race_view._tracks_match(previous_track, current_track),
+		"A previous GP state must not replace the new weekend's FP1 setup"
+	)
+
 func test_live_gap_uses_continuous_accumulated_progress() -> void:
 	var race_view = RaceViewScript.new()
 	var race_engine = RaceEngineScript.new()

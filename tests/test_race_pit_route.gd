@@ -24,13 +24,13 @@ func test_post_pit_handoff_preserves_position_and_normal_speed() -> void:
 		"map_pit_stop_duration": 28.0,
 		"map_pit_normal_lap_duration": race_engine._get_base_track_lap_time()
 	}
-	var route := race_view._get_driver_map_pit_route(driver, "Driver", 0.07)
+	var route: Dictionary = race_view._get_driver_map_pit_route(driver, "Driver", 0.07)
 	var route_duration := float(route["route_duration"])
 	var normal_lap_duration := float(route["normal_lap_duration"])
 	var elapsed := route_duration + 0.25
-	var race_progress := race_view._get_driver_map_pit_progress(route, elapsed)
-	var exit_position := race_view._get_driver_map_pit_progress(route, route_duration)
-	var one_second_after_exit := race_view._get_driver_map_pit_progress(route, route_duration + 1.0)
+	var race_progress: float = race_view._get_driver_map_pit_progress(route, elapsed)
+	var exit_position: float = race_view._get_driver_map_pit_progress(route, route_duration)
+	var one_second_after_exit: float = race_view._get_driver_map_pit_progress(route, route_duration + 1.0)
 	assert_true(
 		absf(exit_position - 0.1) < 0.0001,
 		"Pit route should end at the configured pit exit"
@@ -40,18 +40,18 @@ func test_post_pit_handoff_preserves_position_and_normal_speed() -> void:
 		"Post-exit movement should use normal lap pace, not the remaining pit-lap time"
 	)
 
-	var first_position := race_view._get_driver_map_progress_after_pit(
+	var first_position: float = race_view._get_driver_map_progress_after_pit(
 		route,
 		elapsed,
 		race_progress
 	)
-	var expected_route_position := race_view._get_driver_map_pit_progress(route, elapsed)
+	var expected_route_position: float = race_view._get_driver_map_pit_progress(route, elapsed)
 	assert_true(
 		absf(first_position - expected_route_position) < 0.0001,
 		"Position should remain continuous at the pit-route handoff"
 	)
 
-	var next_position := race_view._get_driver_map_progress_after_pit(
+	var next_position: float = race_view._get_driver_map_progress_after_pit(
 		route,
 		elapsed + 1.0,
 		race_progress + 1.0 / normal_lap_duration
@@ -88,6 +88,91 @@ func test_pit_status_clears_after_service_and_pit_lap() -> void:
 	assert_false(race_view._is_driver_in_active_pit_stop(driver))
 	race_engine.race_elapsed_time = 211.0
 	assert_false(race_view._is_driver_in_active_pit_stop(driver))
+
+func test_manager_pit_order_is_taken_only_at_pit_entry() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.track = {
+		"PontoLargada": 0.0,
+		"EntradaBox": 0.5,
+		"SaidaBox": 0.6,
+		"ComprimentoKM": 5.0,
+		"VelocidadeMediaKMH": 180.0,
+		"pit_loss_time": 22.0
+	}
+	race_engine.total_laps = 10
+	race_engine.is_race_running = true
+	var called_driver := {
+		"Nome": "Called Driver",
+		"Equipe": "Ferrari",
+		"Status": "Na Pista",
+		"manager_controlled": true,
+		"race_progress_total": 0.495,
+		"LastLapTime": 100.0,
+		"tire_compound": "Medium",
+		"tire_wear": 80.0,
+		"used_compounds": ["Medium"],
+		"pit_stops": 0
+	}
+	race_engine.race_drivers = [called_driver]
+	var race_view = RaceViewScript.new()
+	race_view.engine = race_engine
+	race_view.race_lap_duration = 100.0
+
+	assert_true(
+		race_engine.request_manager_pit_stop("Called Driver", "Hard", "Normal"),
+		"A pit order should be accepted during the first race lap"
+	)
+	assert_true(
+		not bool(called_driver.get("manager_pit_entry_pending", false)),
+		"The pit order should wait until the driver reaches pit entry"
+	)
+	race_view._advance_race_driver_progress()
+	assert_true(
+		bool(called_driver.get("manager_pit_entry_pending", false))
+		and is_equal_approx(float(called_driver["map_pit_entry_progress"]), 0.5)
+		and is_equal_approx(float(called_driver["race_progress_total"]), 0.5)
+		and is_equal_approx(float(called_driver["map_pit_started_at"]), 0.5),
+		"A called driver should enter the pits at the configured checkpoint"
+	)
+	var pit_route := race_view._get_driver_map_pit_route(
+		called_driver,
+		"Called Driver",
+		0.51
+	)
+	assert_true(
+		is_equal_approx(float(pit_route["start_progress"]), 0.5)
+		and is_equal_approx(float(pit_route["entry_duration"]), 0.0),
+		"The pit route should start at entry instead of making another circuit"
+	)
+	race_view.free()
+
+	var uncalled_engine = RaceEngineScript.new()
+	uncalled_engine.track = race_engine.track.duplicate(true)
+	uncalled_engine.total_laps = 10
+	uncalled_engine.is_race_running = true
+	var uncalled_driver := {
+		"Nome": "Uncalled Driver",
+		"Equipe": "Ferrari",
+		"Status": "Na Pista",
+		"manager_controlled": true,
+		"race_progress_total": 0.495,
+		"LastLapTime": 100.0,
+		"tire_compound": "Medium",
+		"tire_wear": 80.0,
+		"used_compounds": ["Medium"],
+		"pit_stops": 0
+	}
+	uncalled_engine.race_drivers = [uncalled_driver]
+	var uncalled_view = RaceViewScript.new()
+	uncalled_view.engine = uncalled_engine
+	uncalled_view.race_lap_duration = 100.0
+	uncalled_view._advance_race_driver_progress()
+	assert_true(
+		not bool(uncalled_driver.get("manager_pit_entry_pending", false))
+		and float(uncalled_driver["race_progress_total"]) > 0.5,
+		"A driver without a pit order should pass the pit entry"
+	)
+	uncalled_view.free()
 
 func test_track_map_data_is_available_for_every_circuit() -> void:
 	var race_view = track(RaceViewScript.new())

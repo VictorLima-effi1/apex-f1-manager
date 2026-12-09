@@ -319,13 +319,20 @@ func _build_mode_selection_menu() -> void:
 	btn_back.text = Database.tr_text("MANAGER_JOURNEY_BACK")
 	btn_back.custom_minimum_size.y = 48
 	btn_back.add_theme_font_size_override("font_size", 18)
-	btn_back.pressed.connect(func():
-		get_tree().change_scene_to_file("res://views/main_menu_view.tscn")
-	)
+	btn_back.pressed.connect(_return_to_main_menu_from_journey)
 	vbox.add_child(btn_back)
 	
 	margin.add_child(vbox)
 	main_card.add_child(margin)
+
+func _return_to_main_menu_from_journey() -> void:
+	var scene_tree := get_tree()
+	if get_parent() != null:
+		get_parent().remove_child(self)
+	queue_free()
+	var scene_error := scene_tree.change_scene_to_file("res://views/main_menu_view.tscn")
+	if scene_error != OK:
+		push_error("Não foi possível voltar ao menu principal. Erro: %d" % scene_error)
 
 func _build_existing_team_selection() -> void:
 	main_card.custom_minimum_size = Vector2(1150, 660)
@@ -2494,7 +2501,7 @@ func _build_winter_testing_step() -> void:
 		_apply_final_testing_upgrades_to_database()
 		
 		Database.current_view = "dashboard"
-		get_tree().change_scene_to_file("res://main.tscn")
+		call_deferred("_change_to_main_game_scene")
 	)
 	footer.add_child(btn_finish)
 	
@@ -3661,7 +3668,15 @@ func _start_preseason_report_tutorial(dialog: Window, first_team_card: Control) 
 	])
 
 func _change_to_main_game_scene() -> void:
-	var scene_error := get_tree().change_scene_to_file("res://main.tscn")
+	var scene_tree := get_tree()
+	if scene_tree == null:
+		push_error("Não foi possível acessar a árvore de cenas após a pré-temporada.")
+		return
+	if get_parent() != null:
+		get_parent().remove_child(self)
+	queue_free()
+
+	var scene_error := scene_tree.change_scene_to_file("res://main.tscn")
 	if scene_error != OK:
 		push_error("Não foi possível abrir o dashboard após a pré-temporada. Erro: %d" % scene_error)
 

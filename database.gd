@@ -260,10 +260,12 @@ func _load_audio_settings() -> void:
 		return
 	music_volume = clampf(float(config.get_value("audio", "music_volume", music_volume)), 0.0, 1.0)
 	button_sound_volume = clampf(float(config.get_value("audio", "button_sound_volume", button_sound_volume)), 0.0, 1.0)
+	reduce_speed_on_sc = bool(config.get_value("race", "reduce_speed_on_sc", reduce_speed_on_sc))
 
-func save_audio_settings(music: float, button_sound: float) -> void:
+func save_audio_settings(music: float, button_sound: float, reduce_sc_speed: bool) -> void:
 	music_volume = clampf(music, 0.0, 1.0)
 	button_sound_volume = clampf(button_sound, 0.0, 1.0)
+	reduce_speed_on_sc = reduce_sc_speed
 	var config := ConfigFile.new()
 	var load_error := config.load("user://settings.cfg")
 	if load_error != OK and load_error != ERR_FILE_NOT_FOUND:
@@ -271,6 +273,7 @@ func save_audio_settings(music: float, button_sound: float) -> void:
 		return
 	config.set_value("audio", "music_volume", music_volume)
 	config.set_value("audio", "button_sound_volume", button_sound_volume)
+	config.set_value("race", "reduce_speed_on_sc", reduce_speed_on_sc)
 	var save_error := config.save("user://settings.cfg")
 	if save_error != OK:
 		push_error("Não foi possível salvar as configurações de áudio. Erro: %d" % save_error)
@@ -1097,8 +1100,14 @@ func simulate_current_gp_fast(end_season_if_final: bool = true) -> void:
 	if engine.has_method("setup_race"):
 		engine.setup_race(current_track)
 	
-	if engine.has_method("skip_to_end_of_quali_session"):
+	if engine.has_method("skip_practice_sessions_for_fast_simulation"):
+		engine.skip_practice_sessions_for_fast_simulation()
+	while engine.has_method("skip_to_end_of_quali_session") \
+	and not engine.is_quali_done():
+		var phase_before_skip := str(engine.quali_phase)
 		engine.skip_to_end_of_quali_session()
+		if str(engine.quali_phase) == phase_before_skip:
+			break
 
 	for driver in engine.race_drivers:
 		if bool(driver.get("manager_controlled", false)):
@@ -2611,6 +2620,8 @@ func process_end_of_season_finances(constructors_standings: Array) -> void:
 
 # Salva as melhorias desenvolvidas na pré-temporada e avança para a temporada regular
 func end_preseason() -> void:
+	active_engine = null
+	active_engine_state.clear()
 	if not user_team.is_empty() and user_team.has("preseason_developments"):
 		var dev = user_team["preseason_developments"]
 		var current_power := float(user_team.get("Motor", user_team.get("potencia", 75.0)))
