@@ -17,6 +17,32 @@ func build_ui() -> void:
 	main_vbox.add_theme_constant_override("separation", 15)
 	add_child(main_vbox)
 	
+	# Taça grande centralizada verticalmente na borda direita, com metade fora da tela
+	var trophy_size := 910.0
+	var y_shift := 132.0
+	var trophy_bg := TextureRect.new()
+	trophy_bg.texture = preload("res://assets/icons/Taca_bg.png")
+	trophy_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	trophy_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	trophy_bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	trophy_bg.modulate = Color(1.0, 1.0, 1.0, 0.07)
+
+	# Âncora na borda direita (x = 1.0) e no meio vertical (y = 0.5)
+	trophy_bg.anchor_left = 1.0
+	trophy_bg.anchor_right = 1.0
+	trophy_bg.anchor_top = 0.5
+	trophy_bg.anchor_bottom = 0.5
+
+	# Metade da largura (trophy_size * 0.5) fica para fora da borda direita
+	var half_w := trophy_size * 0.5
+	var half_h := trophy_size * 0.5
+	trophy_bg.offset_left = -half_w
+	trophy_bg.offset_right = half_w
+	trophy_bg.offset_top = -half_h + y_shift
+	trophy_bg.offset_bottom = half_h + y_shift
+
+	add_child(trophy_bg)
+	
 	# Header
 	var title = Label.new()
 	title.text = Database.tr_text("HIST_TITLE")

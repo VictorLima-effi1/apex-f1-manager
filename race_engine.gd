@@ -21,6 +21,8 @@ var total_laps: int = 58
 var is_race_running: bool = false
 var is_race_finished: bool = false
 var race_elapsed_time: float = 0.0
+var team_pit_entry_times: Dictionary = {}
+var team_pit_entry_progress: Dictionary = {}
 
 # --- EVOLUÇÃO DA PISTA (EMBORRACHAMENTO) ---
 var track_grip: float = 0.0 
@@ -46,9 +48,11 @@ var practice_time_elapsed: float = 0.0
 var practice_session_complete: bool = false
 var practice_session_started: bool = false
 var practice_next_release_at: float = 0.0
+var practice_ai_draw_elapsed: float = 0.0
 var practice_yellow_flag_time_left: float = 0.0
 var practice_red_flag_time_left: float = 0.0
 var quali_next_release_at: float = 0.0
+var quali_ai_draw_elapsed: float = 0.0
 var quali_durations: Dictionary = {"Q1": 1080.0, "Q2": 900.0, "Q3": 720.0}
 var quali_checker_flag: bool = false
 
@@ -363,12 +367,15 @@ func setup_race(selected_track: Dictionary) -> void:
 	is_race_running = false
 	is_race_finished = false
 	race_elapsed_time = 0.0
+	team_pit_entry_times.clear()
+	team_pit_entry_progress.clear()
 	quali_phase = "FP1"
 	quali_time_elapsed = 0.0
 	practice_time_elapsed = 0.0
 	practice_session_complete = false
 	practice_session_started = false
 	practice_next_release_at = 0.0
+	practice_ai_draw_elapsed = 0.0
 	practice_yellow_flag_time_left = 0.0
 	practice_red_flag_time_left = 0.0
 	quali_total_elapsed_time = 0.0
@@ -499,19 +506,20 @@ func setup_race(selected_track: Dictionary) -> void:
 
 func _queue_quali_drivers_for_phase() -> void:
 	quali_next_release_at = quali_time_elapsed
+	quali_ai_draw_elapsed = 0.0
 	for index in range(active_quali_drivers.size()):
 		var driver: Dictionary = active_quali_drivers[index]
-		driver["quali_queue_pending"] = not bool(driver.get("manager_controlled", false))
+		driver["quali_queue_pending"] = false
 		if bool(driver.get("manager_controlled", false)):
 			driver.erase("quali_release_at")
 			driver.erase("quali_requested_tire")
 			driver.erase("quali_requested_pace")
 			continue
-		driver["quali_release_at"] = quali_next_release_at
-		quali_next_release_at += randf_range(
+		driver["timer_state"] = randf_range(
 			QUALI_RELEASE_COOLDOWN_MIN_SECONDS,
 			QUALI_RELEASE_COOLDOWN_MAX_SECONDS
 		)
+		driver.erase("quali_release_at")
 
 func request_quali_driver_release(driver: Dictionary, tire_compound: String, driving_style: String) -> bool:
 	if str(driver.get("quali_state", "Box")) != "Box" \
@@ -734,22 +742,17 @@ func start_practice_session() -> bool:
 		return true
 
 	practice_session_started = true
-	practice_next_release_at = practice_time_elapsed
 	for driver in active_quali_drivers:
-		driver["practice_state"] = "Box"
-		driver["practice_queue_pending"] = false
-		driver["practice_release_at"] = -1.0
+		if not bool(driver.get("practice_queue_pending", false)):
+			driver["practice_state"] = "Box"
+			driver["practice_release_at"] = -1.0
 		if bool(driver.get("practice_retired", false)):
 			continue
 		if not bool(driver.get("manager_controlled", false)):
 			driver["practice_ai_stints"] = _create_ai_practice_stint_plan()
 			driver["practice_ai_stint_index"] = 0
 			driver["practice_ai_laps_remaining"] = 0
-			driver["practice_ai_pit_time_left"] = 0.0
-		if bool(driver.get("manager_controlled", false)) \
-		and not bool(driver.get("practice_release_ordered", false)):
-			continue
-		_queue_practice_driver_release(driver)
+			driver["practice_ai_pit_time_left"] = randf_range(25.0, 40.0)
 	return true
 
 func request_practice_driver_release(
@@ -758,6 +761,7 @@ func request_practice_driver_release(
 	driving_style: String
 ) -> bool:
 	if not is_practice_session() or practice_session_complete \
+	or not bool(driver.get("manager_controlled", false)) \
 	or bool(driver.get("practice_retired", false)) \
 	or str(driver.get("practice_state", "Box")) != "Box" \
 	or bool(driver.get("practice_queue_pending", false)) \
@@ -767,10 +771,7 @@ func request_practice_driver_release(
 	driver["practice_requested_tire"] = _canonical_tire_compound(tire_compound)
 	driver["practice_requested_pace"] = driving_style
 	driver["practice_release_ordered"] = true
-	if practice_session_started:
-		_queue_practice_driver_release(driver)
-	else:
-		driver["practice_queue_pending"] = true
+	_queue_practice_driver_release(driver)
 	return true
 
 func request_practice_driver_recall(driver: Dictionary) -> bool:
@@ -896,8 +897,6 @@ func _advance_practice_ai_pit_stops(elapsed: float) -> void:
 			continue
 		pit_time_left = maxf(0.0, pit_time_left - elapsed)
 		driver["practice_ai_pit_time_left"] = pit_time_left
-		if pit_time_left == 0.0:
-			_queue_practice_driver_release(driver)
 
 func _start_qualifying_after_practice() -> void:
 	quali_phase = "Q1"
@@ -978,6 +977,22 @@ func process_practice_tick(delta: float) -> void:
 			race_logs.append(_tr("RACE_LOG_PRACTICE_GREEN"))
 
 	_advance_practice_ai_pit_stops(elapsed)
+	practice_ai_draw_elapsed += elapsed
+	if practice_ai_draw_elapsed >= 3.14:
+		practice_ai_draw_elapsed = fposmod(practice_ai_draw_elapsed, 3.14)
+		var remaining_practice_time := PRACTICE_SESSION_DURATION_SECONDS - practice_time_elapsed
+		for practice_ai in active_quali_drivers:
+			if bool(practice_ai.get("manager_controlled", false)) \
+			or bool(practice_ai.get("practice_retired", false)) \
+			or str(practice_ai.get("practice_state", "Box")) != "Box" \
+			or bool(practice_ai.get("practice_queue_pending", false)):
+				continue
+			var minimum_release_cooldown := float(practice_ai.get("practice_ai_pit_time_left", 0.0))
+			if minimum_release_cooldown > 0.0:
+				continue
+			var minimum_roll := 3 if remaining_practice_time < 180.0 else 1
+			if randi_range(minimum_roll, 6) == 6:
+				_queue_practice_driver_release(practice_ai)
 	if get_practice_speed_multiplier() > 0.0:
 		for driver in active_quali_drivers:
 			if bool(driver.get("practice_retired", false)):
@@ -1054,6 +1069,13 @@ func process_practice_tick(delta: float) -> void:
 		practice_yellow_flag_time_left = 0.0
 		practice_red_flag_time_left = 0.0
 		safety_car_status = "NONE"
+		for practice_driver in active_quali_drivers:
+			if not bool(practice_driver.get("practice_retired", false)):
+				practice_driver["practice_state"] = "Em Entrada"
+				practice_driver["practice_recall_requested"] = false
+				practice_driver["practice_progress"] = 0.0
+				practice_driver["practice_queue_pending"] = false
+				practice_driver["practice_release_ordered"] = false
 		race_logs.append(_tr("RACE_LOG_PRACTICE_SESSION_END") % quali_phase)
 
 func _practice_collision_already_triggered_this_tick() -> bool:
@@ -1487,13 +1509,13 @@ func process_lap() -> Dictionary:
 				d["map_pit_normal_lap_duration"] = _get_driver_lap_duration_for_map(d, base_track_lap)
 				d["map_pit_previous_tire_compound"] = str(d.get("tire_compound", compound))
 				d["map_pit_previous_tire_wear"] = float(d.get("tire_wear", 100.0))
-			d["pit_stops"] += 1
-			d["tire_wear"] = 100.0
-			d["stint_lap"] = 1
-			d["tire_compound"] = target_compound
-			_record_used_compound(d, target_compound)
+				d["pit_stops"] += 1
+				d["tire_wear"] = 100.0
+				d["stint_lap"] = 1
+				d["tire_compound"] = target_compound
+				_record_used_compound(d, target_compound)
 			var pit_plan := cached_pit_plan if has_cached_manager_pit_plan \
-				else _create_pit_stop_plan(d, target_compound)
+				else _create_pit_stop_plan(d, target_compound, race_elapsed_time)
 			var base_stop_duration := float(pit_plan.get("base_stop_duration", 0.0))
 			var pit_error_msg := str(pit_plan.get("error", ""))
 			var total_pit_time_loss := float(pit_plan.get("total_pit_time_loss", 0.0))
@@ -1669,17 +1691,6 @@ func finish_race() -> void:
 		return
 	_apply_unserved_penalties_at_finish()
 	race_logs.append_array(_disqualify_finishers_without_pit_stops())
-	for driver in race_drivers:
-		if str(driver.get("Status", "")) != "Na Pista":
-			continue
-		driver["Status"] = "Finalizou"
-		driver["race_finished"] = true
-		driver["race_finish_progress"] = float(driver.get(
-			"race_progress_total",
-			float(driver.get("completed_laps", current_lap))
-		))
-		driver["finish_time"] = float(driver.get("finish_time", driver.get("TempoTotal", 0.0)))
-		driver["retired_lap"] = total_laps
 	current_lap = total_laps
 	_sort_race_drivers()
 	is_race_finished = true
@@ -1888,6 +1899,10 @@ func process_quali_tick(delta: float) -> void:
 	
 	var tick_start_time := quali_time_elapsed
 	quali_time_elapsed += delta
+	quali_ai_draw_elapsed += delta
+	var quali_ai_draw_ready := quali_ai_draw_elapsed >= 3.14
+	if quali_ai_draw_ready:
+		quali_ai_draw_elapsed = fposmod(quali_ai_draw_elapsed, 3.14)
 	quali_total_elapsed_time += delta
 	track_condition_time_accumulator += delta
 	while track_condition_time_accumulator >= 90.0:
@@ -1923,12 +1938,22 @@ func process_quali_tick(delta: float) -> void:
 				d["timer_state"] = float(d.get("timer_state", 0.0)) - delta
 				if float(d["timer_state"]) > 0.0:
 					continue
-				d["quali_queue_pending"] = true
-				d["quali_release_at"] = maxf(tick_start_time, quali_next_release_at)
-				quali_next_release_at = float(d["quali_release_at"]) + randf_range(
-					QUALI_RELEASE_COOLDOWN_MIN_SECONDS,
-					QUALI_RELEASE_COOLDOWN_MAX_SECONDS
-				)
+				if quali_ai_draw_ready:
+					var remaining_quali_time := float(
+						quali_durations.get(quali_phase, 1080.0)
+					) - quali_time_elapsed
+					var minimum_quali_roll := 3 if remaining_quali_time < 180.0 else 1
+					if randi_range(minimum_quali_roll, 6) == 6:
+						d["quali_queue_pending"] = true
+						d["quali_release_at"] = maxf(tick_start_time, quali_next_release_at)
+						quali_next_release_at = float(d["quali_release_at"]) + randf_range(
+							QUALI_RELEASE_COOLDOWN_MIN_SECONDS,
+							QUALI_RELEASE_COOLDOWN_MAX_SECONDS
+						)
+					else:
+						d["timer_state"] = 0.0
+				if not bool(d.get("quali_queue_pending", false)):
+					continue
 			var progress_delta := delta
 			if bool(d.get("quali_queue_pending", false)):
 				var release_at := float(d.get("quali_release_at", tick_start_time))
@@ -2263,7 +2288,33 @@ func _get_driver_lap_duration_for_map(driver: Dictionary, fallback: float) -> fl
 		duration = fallback
 	return maxf(1.0, duration)
 
-func _create_pit_stop_plan(driver: Dictionary, target_compound: String) -> Dictionary:
+func _calculate_team_pit_double_delay(driver: Dictionary, crossing_time: float) -> float:
+	var team_name := str(driver.get("Equipe", "")).strip_edges()
+	if team_name.is_empty():
+		return 0.0
+
+	var previous_entry_time := float(team_pit_entry_times.get(team_name, -1.0))
+	var gap_seconds := crossing_time - previous_entry_time
+	if previous_entry_time >= 0.0 and is_equal_approx(gap_seconds, 0.0):
+		var previous_progress := float(team_pit_entry_progress.get(team_name, -1.0))
+		var current_progress := float(driver.get("race_progress_total", 0.0))
+		if previous_progress >= 0.0:
+			gap_seconds = absf(previous_progress - current_progress) \
+				* _get_base_track_lap_time()
+	if previous_entry_time >= 0.0 and gap_seconds < 6.0:
+		team_pit_entry_times[team_name] = crossing_time
+		team_pit_entry_progress[team_name] = float(driver.get("race_progress_total", 0.0))
+		return maxf(0.0, 6.0 - maxf(0.0, gap_seconds))
+
+	team_pit_entry_times[team_name] = crossing_time
+	team_pit_entry_progress[team_name] = float(driver.get("race_progress_total", 0.0))
+	return 0.0
+
+func _create_pit_stop_plan(
+	driver: Dictionary,
+	target_compound: String,
+	crossing_time: float = -1.0
+) -> Dictionary:
 	var default_pit_loss := randf_range(20.0, 25.0)
 	var track_pit_lane_loss := float(track.get("pit_loss_time", default_pit_loss))
 	var team: Dictionary = Database._get_team_by_name(str(driver.get("Equipe", "")))
@@ -2298,8 +2349,12 @@ func _create_pit_stop_plan(driver: Dictionary, target_compound: String) -> Dicti
 			pit_lane_loss_multiplier = 0.85
 	var effective_pit_lane_loss := track_pit_lane_loss * pit_lane_loss_multiplier
 	var served_penalty_seconds := _serve_pending_time_penalties(driver)
+	var team_double_delay := _calculate_team_pit_double_delay(
+		driver,
+		race_elapsed_time if crossing_time < 0.0 else crossing_time
+	)
 	var total_pit_time_loss := effective_pit_lane_loss + base_stop_duration \
-		+ served_penalty_seconds
+		+ served_penalty_seconds + team_double_delay
 	var pit_lap_base := (
 		_get_base_track_lap_time() + _calculate_tire_lap_delta(target_compound, 1)
 	) * get_track_condition_lap_time_multiplier() * pit_lap_neutralization_multiplier
@@ -2343,7 +2398,7 @@ func register_manager_pit_entry(
 		driver,
 		_get_base_track_lap_time()
 	)
-	var pit_plan := _create_pit_stop_plan(driver, target_compound)
+	var pit_plan := _create_pit_stop_plan(driver, target_compound, crossing_time)
 	driver["manager_pit_entry_pending"] = true
 	driver["manager_pit_entry_plan"] = pit_plan
 	driver["map_pit_lap"] = maxi(0, current_lap)
@@ -2355,6 +2410,11 @@ func register_manager_pit_entry(
 	driver["map_pit_lap_duration"] = float(pit_plan["lap_time"])
 	driver["map_pit_previous_tire_compound"] = str(driver.get("tire_compound", "Medium"))
 	driver["map_pit_previous_tire_wear"] = float(driver.get("tire_wear", 100.0))
+	driver["pit_stops"] = int(driver.get("pit_stops", 0)) + 1
+	driver["tire_compound"] = target_compound
+	driver["tire_wear"] = 100.0
+	driver["stint_lap"] = 1
+	_record_used_compound(driver, target_compound)
 	driver["is_in_pit"] = true
 	return true
 

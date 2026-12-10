@@ -98,7 +98,7 @@ func test_track_grip_resets_again_when_race_starts() -> void:
 		"Grip should reset again for the race, including on a wet track"
 	)
 
-func test_practice_releases_ai_and_manager_drivers_after_session_start() -> void:
+func test_manager_practice_release_is_preserved_when_session_starts() -> void:
 	var race_engine = RaceEngineScript.new()
 	race_engine.track = {
 		"PontoLargada": 0.0,
@@ -134,6 +134,11 @@ func test_practice_releases_ai_and_manager_drivers_after_session_start() -> void
 		race_engine.request_practice_driver_release(manager_driver, "Hard", "Agressivo"),
 		"The Manager should be able to queue a driver before the session starts"
 	)
+	assert_true(
+		bool(manager_driver["practice_queue_pending"])
+		and float(manager_driver["practice_release_at"]) >= 0.0,
+		"A manual release request should receive a valid queue time immediately"
+	)
 	assert_true(race_engine.start_practice_session(), "Practice should start")
 	var manager_release_at := float(manager_driver["practice_release_at"])
 	var restored_engine = RaceEngineScript.new()
@@ -142,38 +147,34 @@ func test_practice_releases_ai_and_manager_drivers_after_session_start() -> void
 	var restored_manager_driver: Dictionary = restored_engine.active_quali_drivers[1]
 	assert_true(
 		restored_engine.practice_session_started
-		and bool(restored_manager_driver["practice_queue_pending"]),
-		"Practice release queue state should survive saving and loading"
+		and bool(restored_manager_driver["practice_queue_pending"])
+		and not bool(restored_ai_driver.get("practice_queue_pending", false)),
+		"Starting practice should preserve the player request and leave AI release to its own draw"
 	)
 	restored_engine.process_practice_tick(manager_release_at + 1.0)
 
 	assert_true(
-		str(restored_ai_driver["practice_state"]) == "Em pista"
-		and str(restored_manager_driver["practice_state"]) == "Em pista",
-		"Queued AI and Manager drivers should be released once their queue time arrives"
+		str(restored_manager_driver["practice_state"]) == "Em pista"
+		and str(restored_ai_driver["practice_state"]) == "Box",
+		"The queued Manager driver should leave immediately without relying on the AI draw"
 	)
 	var ai_stints: Array = restored_ai_driver["practice_ai_stints"]
 	assert_true(
-		ai_stints.size() >= 2
-		and str(restored_ai_driver["tire_compound"]) == str(ai_stints[0]["compound"]),
-		"Each AI driver should follow an internal multi-stint plan"
+		ai_stints.size() >= 2,
+		"Each AI driver should have an internal multi-stint plan"
 	)
 	assert_true(
 		str(restored_manager_driver["tire_compound"]) == "Hard"
 		and str(restored_manager_driver["estilo"]) == "Agressivo",
 		"The selected practice tire and pace should be applied on pit release"
 	)
-	assert_true(
-		float(restored_manager_driver["practice_progress"])
-			< float(restored_ai_driver["practice_progress"]),
-		"Drivers released later should cover less distance during the same simulation interval"
-	)
+	assert_true(float(restored_manager_driver["practice_progress"]) > 0.0,
+		"A queued Manager release should begin making track progress")
 	assert_true(
 		restored_engine.request_practice_driver_recall(restored_manager_driver),
 		"The Manager should be able to recall a driver from practice"
 	)
 	restored_manager_driver["practice_progress"] = 0.99
-	restored_ai_driver["practice_progress"] = 0.01
 	restored_engine.process_practice_tick(20.0)
 	assert_true(
 		str(restored_manager_driver["practice_state"]) == "Box"
@@ -185,6 +186,7 @@ func test_practice_releases_ai_and_manager_drivers_after_session_start() -> void
 		and float(restored_manager_driver["tire_wear"]) == 100.0,
 		"Practice laps should consume separate tire wear without changing race tire state"
 	)
+	restored_engine._release_practice_driver(restored_ai_driver)
 	restored_ai_driver["practice_progress"] = 0.99
 	restored_ai_driver["practice_lap_duration"] = 100.0
 	restored_ai_driver["practice_ai_laps_remaining"] = 1
@@ -199,13 +201,17 @@ func test_practice_releases_ai_and_manager_drivers_after_session_start() -> void
 		and str(updated_ai_stints[0]["compound"]) == "Inter",
 		"AI drivers should select a new stint based on current rain conditions"
 	)
-	var ai_pit_time := float(restored_ai_driver["practice_ai_pit_time_left"])
-	restored_engine.process_practice_tick(ai_pit_time + 1.0)
+	var ai_release_attempts := 0
+	while str(restored_ai_driver["practice_state"]) == "Box" \
+	and ai_release_attempts < 100:
+		restored_engine.process_practice_tick(3.14)
+		ai_release_attempts += 1
 	assert_true(
 		str(restored_ai_driver["practice_state"]) == "Em pista"
+		and ai_release_attempts > 0
 		and float(restored_ai_driver["practice_tire_wear"]) == 100.0
 		and str(restored_ai_driver["tire_compound"]) == str(updated_ai_stints[0]["compound"]),
-		"AI drivers should start the next stint on fresh tires after the pit stop"
+		"AI drivers should wait for their randomized release after cooldown, then start a fresh stint"
 	)
 
 func test_practice_tire_wear_matches_preseason_style_factors() -> void:
