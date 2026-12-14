@@ -20,6 +20,7 @@ var current_lap: int = 0
 var total_laps: int = 58
 var is_race_running: bool = false
 var is_race_finished: bool = false
+var race_checkered_flag_active: bool = false
 var race_elapsed_time: float = 0.0
 var team_pit_entry_times: Dictionary = {}
 var team_pit_entry_progress: Dictionary = {}
@@ -90,6 +91,7 @@ func serialize_state() -> Dictionary:
 		"total_laps": total_laps,
 		"is_race_running": is_race_running,
 		"is_race_finished": is_race_finished,
+		"race_checkered_flag_active": race_checkered_flag_active,
 		"race_elapsed_time": race_elapsed_time,
 		"track_grip": track_grip,
 		"quali_total_elapsed_time": quali_total_elapsed_time,
@@ -146,6 +148,7 @@ func restore_state(state: Dictionary) -> void:
 	total_laps = int(state.get("total_laps", track.get("Voltas", 58)))
 	is_race_running = bool(state.get("is_race_running", false))
 	is_race_finished = bool(state.get("is_race_finished", false))
+	race_checkered_flag_active = bool(state.get("race_checkered_flag_active", false))
 	race_elapsed_time = float(state.get("race_elapsed_time", 0.0))
 	track_grip = float(state.get("track_grip", 0.0))
 	quali_total_elapsed_time = float(state.get("quali_total_elapsed_time", 0.0))
@@ -265,7 +268,9 @@ func initialize_safety_car_state() -> void:
 		var driver: Dictionary = active_drivers[index]
 		var driver_name := str(driver.get("Nome", ""))
 		safety_car_order.append(driver_name)
-		var driver_lap_duration := float(driver.get("LastLapTime", 0.0))
+		var driver_lap_duration := float(
+			driver.get("normal_lap_time", driver.get("LastLapTime", 0.0))
+		)
 		if driver_lap_duration <= 0.0 or driver_lap_duration >= 900.0:
 			driver_lap_duration = normal_lap_duration
 		safety_car_normal_lap_durations[driver_name] = maxf(1.0, driver_lap_duration)
@@ -450,6 +455,7 @@ func setup_race(selected_track: Dictionary) -> void:
 			entry["practice_ai_stint_index"] = 0
 			entry["practice_ai_laps_remaining"] = 0
 			entry["practice_ai_pit_time_left"] = 0.0
+			entry["practice_release_count"] = 0
 			entry["practice_retired"] = false
 			entry["practice_grid_penalty"] = 0
 			entry["timer_state"] = 0.0
@@ -743,6 +749,11 @@ func start_practice_session() -> bool:
 
 	practice_session_started = true
 	for driver in active_quali_drivers:
+		driver["practice_release_count"] = int(driver.get("practice_release_count", 0))
+		driver["practice_ai_pit_time_left"] = maxf(
+			0.0,
+			float(driver.get("practice_ai_pit_time_left", 0.0))
+		)
 		if not bool(driver.get("practice_queue_pending", false)):
 			driver["practice_state"] = "Box"
 			driver["practice_release_at"] = -1.0
@@ -752,7 +763,6 @@ func start_practice_session() -> bool:
 			driver["practice_ai_stints"] = _create_ai_practice_stint_plan()
 			driver["practice_ai_stint_index"] = 0
 			driver["practice_ai_laps_remaining"] = 0
-			driver["practice_ai_pit_time_left"] = randf_range(25.0, 40.0)
 	return true
 
 func request_practice_driver_release(
@@ -765,7 +775,11 @@ func request_practice_driver_release(
 	or bool(driver.get("practice_retired", false)) \
 	or str(driver.get("practice_state", "Box")) != "Box" \
 	or bool(driver.get("practice_queue_pending", false)) \
-	or bool(driver.get("practice_release_ordered", false)):
+	or bool(driver.get("practice_release_ordered", false)) \
+	or (
+		int(driver.get("practice_release_count", 0)) > 0
+		and float(driver.get("practice_ai_pit_time_left", 0.0)) > 0.0
+	):
 		return false
 
 	driver["practice_requested_tire"] = _canonical_tire_compound(tire_compound)
@@ -776,7 +790,7 @@ func request_practice_driver_release(
 
 func request_practice_driver_recall(driver: Dictionary) -> bool:
 	if not is_practice_session() \
-	or str(driver.get("practice_state", "Box")) != "Em pista" \
+	or str(driver.get("practice_state", "Box")) not in ["Em pista", "Volta de Saída"] \
 	or bool(driver.get("practice_retired", false)):
 		return false
 	driver["practice_recall_requested"] = true
@@ -784,7 +798,10 @@ func request_practice_driver_recall(driver: Dictionary) -> bool:
 
 func _queue_practice_driver_release(driver: Dictionary) -> void:
 	driver["practice_queue_pending"] = true
-	driver["practice_release_at"] = maxf(practice_time_elapsed, practice_next_release_at)
+	driver["practice_release_at"] = maxf(
+		practice_time_elapsed + float(driver.get("practice_ai_pit_time_left", 0.0)),
+		practice_next_release_at
+	)
 	practice_next_release_at = float(driver["practice_release_at"]) + randf_range(
 		QUALI_RELEASE_COOLDOWN_MIN_SECONDS,
 		QUALI_RELEASE_COOLDOWN_MAX_SECONDS
@@ -798,12 +815,31 @@ func _get_practice_pit_exit_progress() -> float:
 	var direction_sign := _get_track_direction_sign()
 	return fposmod((fposmod(pit_exit, 1.0) - start_finish) * direction_sign, 1.0)
 
+func _get_practice_outlap_distance() -> float:
+	var start_finish := fposmod(float(track.get("PontoLargada", 0.0)), 1.0)
+	var pit_exit := float(track.get("SaidaBox", start_finish))
+	if pit_exit < 0.0:
+		pit_exit = start_finish
+	var distance := fposmod((start_finish - fposmod(pit_exit, 1.0)) * _get_track_direction_sign(), 1.0)
+	return 1.0 if distance <= 0.0001 else distance
+
+func _get_practice_inlap_distance() -> float:
+	var start_finish := fposmod(float(track.get("PontoLargada", 0.0)), 1.0)
+	var pit_entry := float(track.get("EntradaBox", -1.0))
+	if pit_entry < 0.0:
+		return 1.0
+	var distance := fposmod((fposmod(pit_entry, 1.0) - start_finish) * _get_track_direction_sign(), 1.0)
+	return 1.0 if distance <= 0.0001 else distance
+
 func _release_practice_driver(driver: Dictionary) -> void:
-	driver["practice_state"] = "Em pista"
+	driver["practice_state"] = "Volta de Saída"
 	driver["practice_queue_pending"] = false
 	driver["practice_release_ordered"] = false
 	driver["practice_release_at"] = -1.0
-	driver["practice_map_progress_origin"] = _get_practice_pit_exit_progress()
+	driver["practice_ai_pit_time_left"] = 0.0
+	driver["practice_release_count"] = int(driver.get("practice_release_count", 0)) + 1
+	driver["practice_progress"] = 0.0
+	driver["practice_map_progress_origin"] = 0.0
 	var is_ai := not bool(driver.get("manager_controlled", false))
 	var ai_stints: Array = driver.get("practice_ai_stints", [])
 	var ai_stint_index := int(driver.get("practice_ai_stint_index", 0))
@@ -883,18 +919,11 @@ func _create_ai_practice_stint_plan() -> Array[Dictionary]:
 
 func _advance_practice_ai_pit_stops(elapsed: float) -> void:
 	for driver in active_quali_drivers:
-		if bool(driver.get("manager_controlled", false)) \
-		or bool(driver.get("practice_retired", false)) \
+		if bool(driver.get("practice_retired", false)) \
 		or str(driver.get("practice_state", "Box")) != "Box" \
-		or bool(driver.get("practice_queue_pending", false)):
-			continue
-		var ai_stints: Array = driver.get("practice_ai_stints", [])
-		var next_stint_index := int(driver.get("practice_ai_stint_index", 0))
-		if next_stint_index < 0 or next_stint_index >= ai_stints.size():
+		or float(driver.get("practice_ai_pit_time_left", 0.0)) <= 0.0:
 			continue
 		var pit_time_left := float(driver.get("practice_ai_pit_time_left", 0.0))
-		if pit_time_left <= 0.0:
-			continue
 		pit_time_left = maxf(0.0, pit_time_left - elapsed)
 		driver["practice_ai_pit_time_left"] = pit_time_left
 
@@ -978,8 +1007,8 @@ func process_practice_tick(delta: float) -> void:
 
 	_advance_practice_ai_pit_stops(elapsed)
 	practice_ai_draw_elapsed += elapsed
-	if practice_ai_draw_elapsed >= 3.14:
-		practice_ai_draw_elapsed = fposmod(practice_ai_draw_elapsed, 3.14)
+	while practice_ai_draw_elapsed >= 3.14:
+		practice_ai_draw_elapsed -= 3.14
 		var remaining_practice_time := PRACTICE_SESSION_DURATION_SECONDS - practice_time_elapsed
 		for practice_ai in active_quali_drivers:
 			if bool(practice_ai.get("manager_controlled", false)) \
@@ -1020,8 +1049,34 @@ func process_practice_tick(delta: float) -> void:
 			var speed_multiplier := get_practice_speed_multiplier()
 			driver["practice_progress"] = float(driver.get("practice_progress", 0.0)) \
 				+ driver_elapsed * speed_multiplier / lap_duration
-			while float(driver["practice_progress"]) >= 1.0:
-				driver["practice_progress"] = float(driver["practice_progress"]) - 1.0
+			while true:
+				var current_state := str(driver.get("practice_state", "Box"))
+				var segment_distance := 1.0
+				if current_state == "Volta de Saída":
+					segment_distance = _get_practice_outlap_distance()
+				elif current_state == "Volta de Entrada":
+					segment_distance = _get_practice_inlap_distance()
+				if float(driver["practice_progress"]) < segment_distance:
+					break
+				driver["practice_progress"] = float(driver["practice_progress"]) - segment_distance
+
+				if current_state == "Volta de Saída":
+					driver["practice_state"] = "Em pista"
+					driver["practice_map_progress_origin"] = 0.0
+					continue
+
+				if current_state == "Volta de Entrada":
+					driver["practice_state"] = "Box"
+					driver["practice_queue_pending"] = false
+					driver["practice_release_ordered"] = false
+					driver["practice_release_at"] = -1.0
+					driver["practice_ai_pit_time_left"] = randf_range(300.0, 1200.0)
+					if not bool(driver.get("manager_controlled", false)):
+						driver["practice_ai_stints"] = _create_ai_practice_stint_plan()
+						driver["practice_ai_stint_index"] = 0
+						driver["practice_ai_laps_remaining"] = 0
+					break
+
 				var lap_time := _calculate_practice_lap_time(driver)
 				driver["practice_laps"] = int(driver.get("practice_laps", 0)) + 1
 				driver["practice_last_lap"] = lap_time
@@ -1049,15 +1104,8 @@ func process_practice_tick(delta: float) -> void:
 				driver["practice_lap_duration"] = _calculate_practice_lap_time(driver)
 				lap_duration = float(driver["practice_lap_duration"])
 				if should_return_to_pits:
-					driver["practice_state"] = "Box"
+					driver["practice_state"] = "Volta de Entrada"
 					driver["practice_recall_requested"] = false
-					driver["practice_progress"] = 0.0
-					if is_ai:
-						driver["practice_ai_stints"] = _create_ai_practice_stint_plan()
-						driver["practice_ai_stint_index"] = 0
-						driver["practice_ai_laps_remaining"] = 0
-						driver["practice_ai_pit_time_left"] = randf_range(25.0, 40.0)
-					break
 			driver["practice_live_lap_duration"] = lap_duration
 
 	if not _practice_collision_already_triggered_this_tick():
@@ -1562,6 +1610,7 @@ func process_lap() -> Dictionary:
 			
 			lap_time *= get_track_condition_lap_time_multiplier()
 			
+			d["normal_lap_time"] = lap_time
 			if safety_car_status == "SC":
 				lap_time *= 1.45
 			elif safety_car_status == "VSC":
@@ -1691,6 +1740,9 @@ func finish_race() -> void:
 		return
 	_apply_unserved_penalties_at_finish()
 	race_logs.append_array(_disqualify_finishers_without_pit_stops())
+	for driver in race_drivers:
+		if str(driver.get("Status", "")) == "Finalizou":
+			driver["finish_time"] = float(driver.get("TempoTotal", 0.0))
 	current_lap = total_laps
 	_sort_race_drivers()
 	is_race_finished = true
@@ -1792,25 +1844,35 @@ func _serve_pending_time_penalties(driver: Dictionary) -> float:
 
 func _apply_unserved_penalties_at_finish() -> void:
 	for driver in race_drivers:
-		if str(driver.get("Status", "")) != "Na Pista":
+		if str(driver.get("Status", "")) not in ["Na Pista", "Finalizou"]:
 			continue
-		for penalty in driver.get("penalties", []):
-			if str(penalty.get("status", "")) != "pending":
-				continue
-			if str(penalty.get("type", "")) == "drive_through":
-				driver["TempoTotal"] += 20.0
-				penalty["status"] = "time_added"
-				penalty_logs.append(_tr("RACE_PENALTY_DRIVE_THROUGH_TIME") % driver.get("Nome", "Piloto"))
-			else:
-				var seconds := int(penalty.get("seconds", 0))
-				driver["TempoTotal"] += seconds
-				penalty["status"] = "time_added"
-				penalty_logs.append(_tr("RACE_PENALTY_TIME_ADDED") % [seconds, driver.get("Nome", "Piloto")])
+		_apply_unserved_penalties_to_driver(driver)
+
+func _apply_unserved_penalties_to_driver(driver: Dictionary) -> void:
+	for penalty in driver.get("penalties", []):
+		if str(penalty.get("status", "")) != "pending":
+			continue
+		var penalty_seconds := 20.0 if str(penalty.get("type", "")) == "drive_through" \
+			else float(int(penalty.get("seconds", 0)))
+		driver["TempoTotal"] = float(driver.get("TempoTotal", 0.0)) + penalty_seconds
+		if bool(driver.get("race_finished", false)):
+			driver["finish_time"] = float(driver.get("finish_time", 0.0)) + penalty_seconds
+		penalty["status"] = "time_added"
+		if str(penalty.get("type", "")) == "drive_through":
+			penalty_logs.append(
+				_tr("RACE_PENALTY_DRIVE_THROUGH_TIME") % driver.get("Nome", "Piloto")
+			)
+		else:
+			penalty_logs.append(_tr("RACE_PENALTY_TIME_ADDED") % [
+				int(penalty_seconds),
+				driver.get("Nome", "Piloto")
+			])
 
 func _disqualify_finishers_without_pit_stops() -> Array:
 	var disqualification_events: Array = []
 	for driver in race_drivers:
-		if str(driver.get("Status", "")) != "Na Pista" or int(driver.get("pit_stops", 0)) > 0:
+		if str(driver.get("Status", "")) not in ["Na Pista", "Finalizou"] \
+		or int(driver.get("pit_stops", 0)) > 0:
 			continue
 		driver["Status"] = "Desclassificado"
 		driver["dnf"] = true
@@ -1829,10 +1891,15 @@ func _sort_race_drivers() -> void:
 		if a_finished:
 			var a_finish_progress := float(a.get("race_finish_progress", a.get("race_progress_total", 0.0)))
 			var b_finish_progress := float(b.get("race_finish_progress", b.get("race_progress_total", 0.0)))
-			if not is_equal_approx(a_finish_progress, b_finish_progress):
-				return a_finish_progress > b_finish_progress
-			return float(a.get("finish_time", a.get("TempoTotal", 0.0))) \
-				< float(b.get("finish_time", b.get("TempoTotal", 0.0)))
+			var a_completed_laps := maxi(0, floori(a_finish_progress))
+			var b_completed_laps := maxi(0, floori(b_finish_progress))
+			if a_completed_laps != b_completed_laps:
+				return a_completed_laps > b_completed_laps
+			var a_finish_time := float(a.get("finish_time", a.get("TempoTotal", 0.0)))
+			var b_finish_time := float(b.get("finish_time", b.get("TempoTotal", 0.0)))
+			if not is_equal_approx(a_finish_time, b_finish_time):
+				return a_finish_time < b_finish_time
+			return a_finish_progress > b_finish_progress
 		var a_active := str(a.get("Status", "")) == "Na Pista"
 		var b_active := str(b.get("Status", "")) == "Na Pista"
 		if a_active != b_active:
@@ -2220,6 +2287,7 @@ func resolve_red_flag_restart() -> bool:
 
 	pending_red_flag_modal = false
 	red_flag_active = false
+	race_checkered_flag_active = false
 	safety_car_status = "NONE"
 	incident_sector = 0
 	
@@ -2238,11 +2306,34 @@ func resolve_red_flag_restart() -> bool:
 			_record_used_compound(d, choice)
 			d["red_flag_strategy_confirmed"] = false
 
-	var accumulated_start_gap = 0.0
-	for i in range(race_drivers.size()):
-		if race_drivers[i]["Status"] == "Na Pista":
-			race_drivers[i]["TempoTotal"] = accumulated_start_gap
-			accumulated_start_gap += 0.200
+	var active_drivers: Array = []
+	for driver in race_drivers:
+		if str(driver.get("Status", "")) != "Na Pista":
+			continue
+		active_drivers.append(driver)
+	active_drivers.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a.get("race_progress_total", 0.0)) \
+			> float(b.get("race_progress_total", 0.0))
+	)
+	for index in range(active_drivers.size()):
+		var driver: Dictionary = active_drivers[index]
+		var driver_progress := float(driver.get("race_progress_total", 0.0))
+		var driver_lap_duration := _get_driver_lap_duration_for_map(
+			driver,
+			_get_base_track_lap_time()
+		)
+		driver["red_flag_restart_progress_origin"] = driver_progress
+		driver["red_flag_restart_grid_offset"] = \
+			-float(index) * STARTING_GRID_GAP_SECONDS / driver_lap_duration
+		driver["race_finished"] = false
+		driver["finish_time"] = 0.0
+		driver["race_finish_progress"] = driver_progress
+		driver["is_in_pit"] = false
+		driver["map_pit_lap"] = -1
+		driver["map_pit_started_at"] = -1.0
+		driver["map_pit_lap_duration"] = 0.0
+		driver["map_pit_stop_duration"] = 0.0
+		driver["TempoTotal"] = float(index) * 0.200
 
 	race_logs.append(_tr("RACE_LOG_RESTART") % current_lap)
 	return true
@@ -2283,7 +2374,7 @@ func _get_effective_driver_skill(driver_data: Dictionary, skill_name: String) ->
 	return base_val
 
 func _get_driver_lap_duration_for_map(driver: Dictionary, fallback: float) -> float:
-	var duration := float(driver.get("LastLapTime", 0.0))
+	var duration := float(driver.get("normal_lap_time", driver.get("LastLapTime", 0.0)))
 	if duration <= 0.0 or duration >= 900.0:
 		duration = fallback
 	return maxf(1.0, duration)

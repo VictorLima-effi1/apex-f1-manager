@@ -8,11 +8,12 @@ var current_step: int = -1
 var last_negotiation_warning: String = ""
 
 # Dados da Equipe
+const CUSTOM_TEAM_STARTING_CASH := 100.0
 var team_name: String = "Apex Grand Prix"
 var boss_name: String = "Chefe da Equipe"
 var team_color: Color = Color("#ef4444") # Cor padrão (Vermelho)
-var initial_budget: float = 135.0
-var remaining_budget: float = 135.0
+var initial_budget: float = CUSTOM_TEAM_STARTING_CASH
+var remaining_budget: float = CUSTOM_TEAM_STARTING_CASH
 
 # =============================================================
 # NOVAS VARIÁVEIS DE TEMPO E PILOTAGEM PARA OS TESTES
@@ -23,6 +24,7 @@ var is_time_paused: bool = true        # Começa pausado para o jogador se prepa
 var lap_tick_timer: float = 0.0        # Cronômetro interno para disparar voltas
 var timing_refresh_elapsed: float = 0.0
 var day_session_finish_handled: bool = false
+var preseason_next_release_at: float = 0.0
 
 # =============================================================
 # NOVAS VARIÁVEIS DE P&D / EVOLUÇÃO DOS TESTES DE INVERNO
@@ -57,6 +59,7 @@ var grid_container_vbox: VBoxContainer
 var driver_cards_container: HBoxContainer
 var title_label: Label
 var budget_label: Label
+var budget_breakdown_label: Label
 var tutorial_overlay: TutorialOverlay
 var tutorial_session_controls: Control
 var tutorial_timing_table: Control
@@ -158,6 +161,7 @@ func _build_ui_container() -> void:
 	center.add_child(main_card)
 
 func _render_current_step() -> void:
+	budget_breakdown_label = null
 	for c in main_card.get_children():
 		c.queue_free()
 		
@@ -254,7 +258,7 @@ func _build_mode_selection_menu() -> void:
 		is_existing_team_mode = false
 		Database.is_custom_team = true
 		Database.selected_manager_team = {}
-		initial_budget = 135.0
+		initial_budget = CUSTOM_TEAM_STARTING_CASH
 		remaining_budget = initial_budget
 		current_step = 0
 		_render_current_step()
@@ -581,6 +585,7 @@ func _confirm_existing_team_selection() -> void:
 # ETAPA 0: TELA UNIFICADA DE CRIAÇÃO DA EQUIPE
 # =============================================================
 func _build_team_creation_step() -> void:
+	_recalculate_budget()
 	main_card.custom_minimum_size = Vector2(1150, 660)
 	
 	var margin = MarginContainer.new()
@@ -609,6 +614,13 @@ func _build_team_creation_step() -> void:
 	head_hbox.add_child(lbl_b_disp)
 	
 	vbox.add_child(head_hbox)
+
+	budget_breakdown_label = Label.new()
+	budget_breakdown_label.add_theme_font_size_override("font_size", 11)
+	budget_breakdown_label.add_theme_color_override("font_color", Color("#94a3b8"))
+	budget_breakdown_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(budget_breakdown_label)
+	_recalculate_budget()
 	
 	# Grid Principal em 2 Colunas
 	var grid = GridContainer.new()
@@ -1013,7 +1025,8 @@ func _update_card_border_color() -> void:
 			style.border_color = team_color
 
 func _recalculate_budget() -> void:
-	var base_starting_budget := float(Database.user_team.get("orcamento", 100.0)) if is_manager_offseason else (initial_budget if is_existing_team_mode else 100.0)
+	var base_starting_budget := float(Database.user_team.get("orcamento", CUSTOM_TEAM_STARTING_CASH)) \
+		if is_manager_offseason else (initial_budget if is_existing_team_mode else CUSTOM_TEAM_STARTING_CASH)
 	
 	# 1. Soma os patrocínios de temporada contratados
 	var sponsor_bonus = 0.0
@@ -1037,6 +1050,33 @@ func _recalculate_budget() -> void:
 		chassis_cost = 0.0
 	
 	remaining_budget = total_initial_funds - (drivers_cost + engine_cost + chassis_cost)
+	_update_budget_breakdown_label(
+		base_starting_budget,
+		offseason_sponsor_advance_income if is_manager_offseason else sponsor_bonus,
+		offseason_sponsor_cancellation_costs,
+		drivers_cost,
+		engine_cost,
+		chassis_cost
+	)
+
+func _update_budget_breakdown_label(
+	base_cash: float,
+	sponsor_income: float,
+	sponsor_cancellations: float,
+	driver_cost: float,
+	engine_cost: float,
+	chassis_cost: float
+) -> void:
+	if not is_instance_valid(budget_breakdown_label):
+		return
+	budget_breakdown_label.text = Database.tr_text("TEAM_BUDGET_BREAKDOWN") % [
+		base_cash,
+		sponsor_income,
+		sponsor_cancellations,
+		driver_cost,
+		engine_cost,
+		chassis_cost
+	]
 
 func _component_selection_changed(selected: Dictionary, original: Dictionary) -> bool:
 	if original.is_empty():
@@ -2567,6 +2607,7 @@ func _add_th(parent: HBoxContainer, text: String, width: float) -> void:
 
 func _init_test_grid() -> void:
 	test_grid_data.clear()
+	preseason_next_release_at = 0.0
 	total_player_laps_completed = 0
 	laps_since_last_upgrade = 0
 	team_testing_upgrades.clear()
@@ -2604,7 +2645,9 @@ func _init_test_grid() -> void:
 			"lap_progress": 0.0,
 			"current_target_lap": 91.5,
 			"pit_time_left": initial_prep_time,
-			"pit_max_time": initial_prep_time
+			"pit_max_time": initial_prep_time,
+			"release_requested": false,
+			"ai_draw_elapsed": 0.0
 		})
 		
 	# 2. PILOTOS RIVAIS DA IA
@@ -2650,7 +2693,9 @@ func _init_test_grid() -> void:
 				"lap_progress": 0.0,
 				"current_target_lap": 91.5,
 				"pit_time_left": ai_prep_time,
-				"pit_max_time": ai_prep_time
+				"pit_max_time": ai_prep_time,
+				"release_requested": false,
+				"ai_draw_elapsed": 0.0
 			})
 
 func _rebuild_driver_control_boxes() -> void:
@@ -2665,6 +2710,10 @@ func _rebuild_driver_control_boxes() -> void:
 		
 		if not cfg.has("estilo"):
 			cfg["estilo"] = "Normal"
+		var player_item := _get_player_grid_item(i)
+		var driver_status := str(player_item.get("status", "Nos Boxes"))
+		var is_on_track := driver_status in ["Na Pista", "Volta de Saída"]
+		var is_release_pending := _is_preseason_release_pending(player_item)
 		
 		var box = PanelContainer.new()
 		box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2692,14 +2741,14 @@ func _rebuild_driver_control_boxes() -> void:
 		l_n.add_theme_font_size_override("font_size", 13)
 		v_info.add_child(l_n)
 		
-		var is_on_track = cfg.get("on_track", false)
 		var l_st = Label.new()
-		l_st.text = Database.tr_text("TEXT_STATUS") + ": " + (
-			Database.tr_text("RACE_STATUS_ON_TRACK") + " 🟢"
-			if is_on_track else Database.tr_text("RACE_STATUS_IN_PITS") + " 🔴"
-		)
+		l_st.text = Database.tr_text("TEXT_STATUS") + ": " \
+			+ _get_preseason_display_status(player_item)
 		l_st.add_theme_font_size_override("font_size", 11)
-		l_st.add_theme_color_override("font_color", Color("#34d399") if is_on_track else Color("#f87171"))
+		var status_color := Color("#34d399") if is_on_track else Color("#f87171")
+		if is_release_pending or driver_status in ["Volta de Entrada", "Volta de Saída"]:
+			status_color = Color("#fbbf24")
+		l_st.add_theme_color_override("font_color", status_color)
 		v_info.add_child(l_st)
 		bh.add_child(v_info)
 		
@@ -2752,7 +2801,7 @@ func _rebuild_driver_control_boxes() -> void:
 		
 		# 3. BOTÃO DE AÇÃO (MANDAR À PISTA / RECOLHER)
 		var btn_act = Button.new()
-		btn_act.text = Database.tr_text("RACE_RECALL") if is_on_track else Database.tr_text("RACE_SEND_OUT")
+		btn_act.text = _get_preseason_driver_action_label(player_item)
 		btn_act.custom_minimum_size.x = 130
 		btn_act.add_theme_font_size_override("font_size", 12)
 		if is_on_track:
@@ -2761,29 +2810,23 @@ func _rebuild_driver_control_boxes() -> void:
 		btn_act.pressed.connect(func():
 			if is_on_track:
 				MusicManager.play_pit_stop_sound()
-			driver_configs[idx]["on_track"] = not is_on_track
-			
-			for item in test_grid_data:
-				if item.get("is_player", false) and int(item.get("driver_idx", -1)) == idx:
-					var p_status = str(item.get("status", "Nos Boxes"))
-					
-					if not is_on_track:
-						# Garante que pneu e estilo escolhidos vão para a pista
-						item["pneu"] = driver_configs[idx]["pneu"]
-						item["estilo"] = driver_configs[idx]["estilo"]
-						
-						# Se o tempo de preparação no box já zerou, sai imediatamente
-						if p_status == "Nos Boxes" and float(item.get("pit_time_left", 0.0)) <= 0.0:
-							item["status"] = "Volta de Saída"
-							item["wear"] = 100.0
-							item["lap_progress"] = 0.0
-							item["current_target_lap"] = 105.0
-					else:
-						# Mandou recolher
-						if p_status == "Na Pista" or p_status == "Volta de Saída":
-							item["status"] = "Volta de Entrada"
-							item["lap_progress"] = 0.0
-							item["current_target_lap"] = 100.0
+			if is_release_pending:
+				driver_configs[idx]["on_track"] = false
+				player_item["release_requested"] = false
+			elif is_on_track:
+				driver_configs[idx]["on_track"] = false
+				if driver_status in ["Na Pista", "Volta de Saída"]:
+					player_item["status"] = "Volta de Entrada"
+					player_item["lap_progress"] = 0.0
+					player_item["current_target_lap"] = 100.0
+					player_item["release_requested"] = false
+			else:
+				driver_configs[idx]["on_track"] = true
+				player_item["next_pneu"] = driver_configs[idx]["pneu"]
+				player_item["estilo"] = driver_configs[idx]["estilo"]
+				if driver_status == "Nos Boxes":
+					player_item["pneu"] = driver_configs[idx]["pneu"]
+					player_item["release_requested"] = true
 							
 			_rebuild_driver_control_boxes()
 			_render_timing_table()
@@ -2853,11 +2896,13 @@ func _render_timing_table() -> void:
 			
 		var driver_laps = int(data.get("laps", 0))
 		var status_str = str(data.get("status", "Nos Boxes"))
-		var display_status := _translate_preseason_status(status_str)
+		var display_status := _get_preseason_display_status(data)
 		
 		# Cores de Destaque por Status
 		var status_color = Color("#34d399") # Na Pista
-		if status_str == "Nos Boxes": 
+		if _is_preseason_release_pending(data):
+			status_color = Color("#fbbf24")
+		elif status_str == "Nos Boxes":
 			status_color = Color("#f87171")
 		elif status_str == "Volta de Entrada" or status_str == "Volta de Saída": 
 			status_color = Color("#fbbf24")
@@ -2922,6 +2967,28 @@ func _translate_preseason_status(status: String) -> String:
 		"Volta de Entrada": return Database.tr_text("RACE_STATUS_ENTRY_LAP")
 		"Volta de Saída": return Database.tr_text("RACE_STATUS_EXIT_LAP")
 	return status
+
+func _get_player_grid_item(driver_idx: int) -> Dictionary:
+	for item in test_grid_data:
+		if item.get("is_player", false) and int(item.get("driver_idx", -1)) == driver_idx:
+			return item
+	return {}
+
+func _is_preseason_release_pending(item: Dictionary) -> bool:
+	return str(item.get("status", "")) == "Nos Boxes" \
+		and bool(item.get("release_requested", false))
+
+func _get_preseason_display_status(item: Dictionary) -> String:
+	if _is_preseason_release_pending(item):
+		return Database.tr_text("PRESEASON_RELEASE_QUEUED")
+	return _translate_preseason_status(str(item.get("status", "Nos Boxes")))
+
+func _get_preseason_driver_action_label(item: Dictionary) -> String:
+	if _is_preseason_release_pending(item):
+		return Database.tr_text("PRESEASON_CANCEL_RELEASE")
+	if str(item.get("status", "")) in ["Na Pista", "Volta de Saída"]:
+		return Database.tr_text("RACE_RECALL")
+	return Database.tr_text("RACE_SEND_OUT")
 
 func _translate_preseason_tire(tire: String) -> String:
 	if "C5" in tire: return Database.tr_text("TIRE_SOFT")
@@ -3333,6 +3400,7 @@ func _simulate_automatic_lap_tick(delta_simulated: float) -> void:
 	
 	for item in test_grid_data:
 		var current_status = str(item.get("status", "Nos Boxes"))
+		item["ai_cooldown_before_tick"] = float(item.get("pit_time_left", 0.0))
 		
 		# 1. ESTADO: NOS BOXES
 		if current_status == "Nos Boxes":
@@ -3340,30 +3408,6 @@ func _simulate_automatic_lap_tick(delta_simulated: float) -> void:
 			if pit_time > 0.0:
 				pit_time = max(0.0, pit_time - delta_simulated)
 				item["pit_time_left"] = pit_time
-
-			# Carros de IA saem assim que termina o tempo de box; os do jogador aguardam o comando.
-			if pit_time <= 0.0:
-				var should_release = not bool(item.get("is_player", false))
-				if item.get("is_player", false):
-					var p_idx = int(item.get("driver_idx", -1))
-					if p_idx >= 0 and p_idx < driver_configs.size():
-						should_release = bool(driver_configs[p_idx].get("on_track", false))
-
-				if should_release:
-					item["status"] = "Volta de Saída"
-					item["wear"] = 100.0
-
-					if item.get("is_player", false):
-						var p_idx = int(item.get("driver_idx", -1))
-						if p_idx >= 0 and p_idx < driver_configs.size():
-							item["pneu"] = driver_configs[p_idx].get("pneu", "Duro (C3)")
-							item["estilo"] = driver_configs[p_idx].get("estilo", "Normal")
-					else:
-						item["pneu"] = ["Duro (C3)", "Médio (C4)", "Macio (C5)"][randi() % 3]
-
-					item["lap_progress"] = 0.0
-					item["current_target_lap"] = 105.0
-					state_changed = true
 
 		# 2. ESTADO: VOLTA DE SAÍDA (OUT-LAP)
 		elif current_status == "Volta de Saída":
@@ -3388,6 +3432,16 @@ func _simulate_automatic_lap_tick(delta_simulated: float) -> void:
 				item["status"] = "Nos Boxes"
 				item["pit_time_left"] = stop_duration
 				item["pit_max_time"] = stop_duration
+				var should_release_after_stop := false
+				if bool(item.get("is_player", false)):
+					var driver_idx := int(item.get("driver_idx", -1))
+					if driver_idx >= 0 and driver_idx < driver_configs.size():
+						should_release_after_stop = bool(
+							driver_configs[driver_idx].get("on_track", false)
+						)
+				item["release_requested"] = should_release_after_stop
+				item["ai_cooldown_before_tick"] = stop_duration
+				item["ai_draw_elapsed"] = 0.0
 				item["lap_progress"] = 0.0
 				state_changed = true
 
@@ -3462,8 +3516,72 @@ func _simulate_automatic_lap_tick(delta_simulated: float) -> void:
 						if p_idx >= 0 and p_idx < driver_configs.size():
 							driver_configs[p_idx]["on_track"] = false
 
+	var minimum_roll := 3 if session_time_left < 180.0 else 1
+	var teams_with_queued_release: Dictionary = {}
+	for item in test_grid_data:
+		if bool(item.get("is_player", false)) \
+		or str(item.get("status", "")) != "Nos Boxes" \
+		or float(item.get("pit_time_left", 0.0)) > 0.0 \
+		or bool(item.get("release_requested", false)):
+			item.erase("ai_cooldown_before_tick")
+			continue
+		var cooldown_before := float(item.get("ai_cooldown_before_tick", 0.0))
+		var active_draw_time := delta_simulated
+		if cooldown_before > 0.0:
+			active_draw_time = maxf(0.0, delta_simulated - cooldown_before)
+		item["ai_draw_elapsed"] = float(item.get("ai_draw_elapsed", 0.0)) + active_draw_time
+		var team_name := str(item.get("equipe", "")).strip_edges()
+		if not teams_with_queued_release.has(team_name):
+			var has_team_driver_on_track := _preseason_team_has_driver_on_track(team_name)
+			while float(item["ai_draw_elapsed"]) >= 23.45:
+				item["ai_draw_elapsed"] = float(item["ai_draw_elapsed"]) - 23.45
+				var released := false
+				if has_team_driver_on_track:
+					var half_chance_denominator := 8 if minimum_roll == 3 else 12
+					released = randi_range(1, half_chance_denominator) == half_chance_denominator
+				else:
+					released = randi_range(minimum_roll, 6) == 6
+				if released:
+					item["release_requested"] = true
+					teams_with_queued_release[team_name] = true
+					break
+		item.erase("ai_cooldown_before_tick")
+
+	var simulation_time := 14400.0 - session_time_left
+	if simulation_time >= preseason_next_release_at:
+		for item in test_grid_data:
+			if str(item.get("status", "")) != "Nos Boxes" \
+			or float(item.get("pit_time_left", 0.0)) > 0.0 \
+			or not bool(item.get("release_requested", false)):
+				continue
+			item["status"] = "Volta de Saída"
+			item["wear"] = 100.0
+			item["lap_progress"] = 0.0
+			item["current_target_lap"] = 105.0
+			if bool(item.get("is_player", false)):
+				var driver_idx := int(item.get("driver_idx", -1))
+				if driver_idx >= 0 and driver_idx < driver_configs.size():
+					item["pneu"] = driver_configs[driver_idx].get("pneu", "Duro (C3)")
+					item["estilo"] = driver_configs[driver_idx].get("estilo", "Normal")
+			else:
+				item["pneu"] = ["Duro (C3)", "Médio (C4)", "Macio (C5)"][randi() % 3]
+			item["release_requested"] = false
+			preseason_next_release_at = simulation_time + randf_range(2.0, 4.0)
+			state_changed = true
+			break
+
 	if state_changed:
 		_rebuild_driver_control_boxes()
+
+func _preseason_team_has_driver_on_track(target_team: String) -> bool:
+	if target_team.is_empty():
+		return false
+	for item in test_grid_data:
+		if str(item.get("equipe", "")).strip_edges() != target_team:
+			continue
+		if str(item.get("status", "")) in ["Na Pista", "Volta de Saída", "Volta de Entrada"]:
+			return true
+	return false
 		
 # Ação acionada quando o tempo de 4 horas se encerra
 func _on_day_session_finished() -> void:
@@ -3478,6 +3596,7 @@ func _on_day_session_finished() -> void:
 		is_time_paused = true 
 		day_session_finish_handled = false
 		timing_refresh_elapsed = 0.0
+		preseason_next_release_at = 0.0
 		_reset_test_grid_for_new_day()
 		_close_active_modal_window()
 		# Isso garante que a UI velha seja destruída (queue_free) antes da nova ser criada!
@@ -3496,6 +3615,10 @@ func _reset_test_grid_for_new_day() -> void:
 		item["pit_max_time"] = 0.0
 		item["lap_progress"] = 0.0
 		item["current_target_lap"] = 91.5
+		item["release_requested"] = false
+		item["ai_draw_elapsed"] = 0.0
+		item["pit_time_left"] = randf_range(300.0, 1200.0)
+		item["pit_max_time"] = item["pit_time_left"]
 		if bool(item.get("is_player", false)):
 			var driver_idx := int(item.get("driver_idx", -1))
 			if driver_idx >= 0 and driver_idx < driver_configs.size():

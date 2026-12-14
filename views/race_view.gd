@@ -845,7 +845,8 @@ func _update_practice_track_map_positions() -> void:
 	var marker_data: Array[Dictionary] = []
 	for driver in engine.active_quali_drivers:
 		var is_retired: bool = driver.get("practice_retired", false) == true
-		if str(driver.get("practice_state", "Box")) != "Em pista" and not is_retired:
+		var practice_state := str(driver.get("practice_state", "Box"))
+		if practice_state not in ["Em pista", "Volta de Saída", "Volta de Entrada"] and not is_retired:
 			continue
 		var lap_duration := maxf(
 			1.0,
@@ -855,9 +856,23 @@ func _update_practice_track_map_positions() -> void:
 		if simulation_running and not is_retired:
 			progress += simulation_tick_accumulator \
 				* engine.get_practice_speed_multiplier() / lap_duration
-		progress += float(driver.get("practice_map_progress_origin", 0.0))
+		var start_finish := _get_start_finish_progress()
+		var direction_sign := _get_track_direction_sign()
+		var map_progress := progress
+		if practice_state == "Volta de Saída":
+			var exit_progress := fposmod(
+				start_finish + direction_sign * engine._get_practice_pit_exit_progress(),
+				1.0
+			)
+			map_progress = exit_progress + direction_sign * minf(
+				progress,
+				engine._get_practice_outlap_distance()
+			)
+		else:
+			if practice_state == "Volta de Entrada":
+				map_progress = minf(progress, engine._get_practice_inlap_distance())
 		marker_data.append({
-			"progress": fposmod(_get_start_finish_progress() + _get_track_direction_sign() * progress, 1.0),
+			"progress": fposmod(start_finish + direction_sign * map_progress, 1.0),
 			"color": Color("#475569") if is_retired else _get_driver_team_color(driver),
 			"is_player_team": _is_manager_team_driver(driver),
 			"is_in_pit": false,
@@ -873,6 +888,17 @@ func _get_driver_map_position(driver: Dictionary, _grid_index: int = 0) -> float
 		_get_start_finish_progress() + _get_track_direction_sign() * fposmod(current_progress, 1.0),
 		1.0
 	)
+	if driver.has("red_flag_restart_progress_origin"):
+		var restart_progress := maxf(
+			0.0,
+			current_progress - float(driver["red_flag_restart_progress_origin"])
+		)
+		race_position = fposmod(
+			_get_start_finish_progress() + _get_track_direction_sign() * (
+				restart_progress + float(driver.get("red_flag_restart_grid_offset", 0.0))
+			),
+			1.0
+		)
 	if _has_driver_map_pit_route(driver):
 		var pit_started_at := float(driver.get("map_pit_started_at", engine.race_elapsed_time))
 		if race_time >= pit_started_at:
@@ -1045,7 +1071,11 @@ func _calculate_track_progress(driver: Dictionary, _leader_time: float, _elapsed
 	)
 
 func _get_driver_lap_duration(driver: Dictionary, fallback: float) -> float:
-	var duration := float(driver.get("LastLapTime", 0.0))
+	var duration := float(
+		driver.get("normal_lap_time", driver.get("safety_car_release_lap_duration", 0.0))
+	)
+	if duration <= 0.0 or duration >= 900.0:
+		duration = float(driver.get("LastLapTime", 0.0))
 	if duration <= 0.0 or duration >= 900.0:
 		duration = float(driver.get("BestQualiTime", 0.0))
 	if duration <= 0.0 or duration >= 900.0:
@@ -1074,12 +1104,26 @@ func _get_driver_progress_rate(driver: Dictionary) -> float:
 		var entry_duration := float(route.get("entry_duration", 0.0))
 		var stop_duration := float(route.get("stop_duration", 0.0))
 		if pit_elapsed >= entry_duration and pit_elapsed < entry_duration + stop_duration:
-			return float(route.get("pit_lane_fraction", 0.0)) / maxf(1.0, stop_duration)
-	elif engine.safety_car_status != "SC":
-		lap_duration = maxf(
-			1.0,
-			float(driver.get("safety_car_release_lap_duration", lap_duration))
-		)
+			var pit_lane_rate := float(route.get("pit_lane_fraction", 0.0)) \
+				/ maxf(1.0, stop_duration)
+			var neutralized_lap_duration := lap_duration
+			match engine.safety_car_status:
+				"SC":
+					neutralized_lap_duration *= 1.45
+				"VSC":
+					neutralized_lap_duration *= 1.25
+				"YELLOW":
+					neutralized_lap_duration *= 1.15
+			return minf(pit_lane_rate, 1.0 / neutralized_lap_duration)
+	var neutralization_multiplier := 1.0
+	match engine.safety_car_status:
+		"SC":
+			neutralization_multiplier = 1.45
+		"VSC":
+			neutralization_multiplier = 1.25
+		"YELLOW":
+			neutralization_multiplier = 1.15
+	lap_duration *= neutralization_multiplier
 	return 1.0 / lap_duration
 
 func _get_pit_entry_crossing_progress(
@@ -1219,22 +1263,14 @@ func _advance_safety_car_driver_progress() -> void:
 			> float(previous_progress.get(b, -INF))
 	)
 	var pack_order: Array[String] = []
-	for driver_name in engine.safety_car_order:
-		if not active_by_name.has(driver_name):
+	for driver_name in active_by_name:
+		if bool(active_by_name[driver_name].get("is_in_pit", false)) \
+		or unlapping_names.has(str(driver_name)):
 			continue
-		var driver: Dictionary = active_by_name[driver_name]
-		if bool(driver.get("is_in_pit", false)) \
-		or unlapping_names.has(driver_name):
-			continue
-		pack_order.append(driver_name)
-	if pack_order.is_empty():
-		for driver_name in active_by_name:
-			if not bool(active_by_name[driver_name].get("is_in_pit", false)) \
-			and not unlapping_names.has(str(driver_name)):
-				pack_order.append(str(driver_name))
-		pack_order.sort_custom(func(a: String, b: String) -> bool:
-			return float(previous_progress[a]) > float(previous_progress[b])
-		)
+		pack_order.append(str(driver_name))
+	pack_order.sort_custom(func(a: String, b: String) -> bool:
+		return float(previous_progress[a]) > float(previous_progress[b])
+	)
 
 	var next_progress: Dictionary = {}
 	var leader_name := ""
@@ -1442,30 +1478,112 @@ func _is_safety_car_grid_regrouped(next_progress: Dictionary) -> bool:
 			return false
 	return true
 
-func _finish_race_on_leader_crossing() -> bool:
-	var unfinished_count := 0
-	for driver in engine.race_drivers:
-		if str(driver.get("Status", "")) != "Na Pista":
-			continue
-		unfinished_count += 1
-		var progress := _get_driver_live_progress(driver)
-		if progress >= float(engine.total_laps) \
-		and not bool(driver.get("race_finished", false)):
-			driver["race_progress_total"] = float(engine.total_laps)
-			driver["progress_acumulado"] = float(engine.total_laps)
-			driver["race_finish_progress"] = float(engine.total_laps)
-			driver["race_finished"] = true
-			driver["Status"] = "Finalizou"
-			driver["finish_time"] = engine.race_elapsed_time
-			race_grid_refresh_pending = true
+func _finish_race_on_leader_crossing(
+	progress_before_tick: Dictionary = {}
+) -> bool:
+	var started_checkered_this_tick := false
+	var leader_crossing_fraction := 1.0
+	var leader_name := ""
+	if not engine.race_checkered_flag_active:
+		for driver in engine.race_drivers:
+			if str(driver.get("Status", "")) != "Na Pista" \
+			or bool(driver.get("race_finished", false)):
+				continue
+			var driver_name := str(driver.get("Nome", ""))
+			var progress := _get_driver_live_progress(driver)
+			var previous := float(progress_before_tick.get(driver_name, progress))
+			if progress < float(engine.total_laps):
+				continue
+			var crossing_fraction := 1.0
+			if not progress_before_tick.is_empty() and progress > previous:
+				crossing_fraction = clampf(
+					(float(engine.total_laps) - previous) / (progress - previous),
+					0.0,
+					1.0
+				)
+			if leader_name.is_empty() or crossing_fraction < leader_crossing_fraction:
+				leader_name = driver_name
+				leader_crossing_fraction = crossing_fraction
+		if leader_name.is_empty():
+			return false
+		if engine.current_lap >= engine.total_laps and not engine.pending_red_flag_modal:
+			engine.race_checkered_flag_active = true
+		engine.current_lap = maxi(engine.current_lap, engine.total_laps)
+		started_checkered_this_tick = true
+		for driver in engine.race_drivers:
+			if str(driver.get("Status", "")) != "Na Pista" \
+			or bool(driver.get("race_finished", false)):
+				continue
+			var driver_name := str(driver.get("Nome", ""))
+			var progress := _get_driver_live_progress(driver)
+			var previous := float(progress_before_tick.get(driver_name, progress))
+			driver["race_checkered_classification_progress"] = previous \
+				+ (progress - previous) * leader_crossing_fraction
 
-	var all_crossed := true
 	for driver in engine.race_drivers:
-		if str(driver.get("Status", "")) in ["Na Pista", "Desclassificado"]:
-			if not bool(driver.get("race_finished", false)):
-				all_crossed = false
-				break
-	if not all_crossed:
+		if str(driver.get("Status", "")) != "Na Pista" \
+		or bool(driver.get("race_finished", false)):
+			continue
+		var driver_name := str(driver.get("Nome", ""))
+		var progress := _get_driver_live_progress(driver)
+		var previous := float(progress_before_tick.get(driver_name, progress))
+		var finish_target := float(driver.get(
+			"race_finish_target_progress",
+			float(floori(previous)) + 1.0
+		))
+		if started_checkered_this_tick:
+			if driver_name == leader_name:
+				finish_target = float(engine.total_laps)
+			else:
+				var next_line := float(floori(previous)) + 1.0
+				if progress >= next_line and not progress_before_tick.is_empty() \
+				and progress > previous:
+					var crossing_fraction := (next_line - previous) / (progress - previous)
+					if crossing_fraction < leader_crossing_fraction:
+						next_line += 1.0
+				finish_target = next_line
+			driver["race_finish_target_progress"] = finish_target
+		if progress + 0.0000001 < finish_target:
+			continue
+
+		var crossing_fraction := 1.0
+		if not progress_before_tick.is_empty() and progress > previous:
+			crossing_fraction = clampf(
+				(finish_target - previous) / (progress - previous),
+				0.0,
+				1.0
+			)
+		if started_checkered_this_tick and driver_name != leader_name \
+		and crossing_fraction < leader_crossing_fraction:
+			continue
+		var crossing_time := engine.race_elapsed_time
+		if not progress_before_tick.is_empty():
+			crossing_time = maxf(
+				0.0,
+				engine.race_elapsed_time - 1.0 + crossing_fraction
+			)
+		driver["race_progress_total"] = finish_target
+		driver["progress_acumulado"] = finish_target
+		var classification_progress := float(driver.get(
+			"race_checkered_classification_progress",
+			finish_target
+		))
+		driver["race_finish_progress"] = classification_progress
+		driver["completed_laps"] = mini(floori(classification_progress), engine.total_laps)
+		driver["race_finished"] = true
+		driver["Status"] = "Finalizou"
+		driver["finish_time"] = crossing_time
+		driver["TempoTotal"] = crossing_time
+		engine._apply_unserved_penalties_to_driver(driver)
+
+	var unfinished_drivers := false
+	for driver in engine.race_drivers:
+		if str(driver.get("Status", "")) == "Na Pista" \
+		and not bool(driver.get("race_finished", false)):
+			unfinished_drivers = true
+			break
+	race_grid_refresh_pending = true
+	if unfinished_drivers:
 		return false
 	engine.finish_race()
 	return true
@@ -1497,9 +1615,46 @@ func _initialize_race_grid_driver_snapshots() -> void:
 		race_grid_driver_snapshots[driver_name] = driver.duplicate(true)
 		race_driver_next_crossing_times[driver_name] = floori(progress_total) + 1
 
-func _refresh_race_grid_driver_snapshots() -> void:
+func _refresh_race_grid_driver_snapshots(timing_updated: bool = false) -> void:
 	if race_driver_next_crossing_times.is_empty():
 		_initialize_race_grid_driver_snapshots()
+	if timing_updated:
+		var leader_total_time := INF
+		for driver in engine.race_drivers:
+			if str(driver.get("Status", "")) == "Na Pista":
+				leader_total_time = minf(
+					leader_total_time,
+					float(driver.get("TempoTotal", 0.0))
+				)
+		if is_inf(leader_total_time):
+			leader_total_time = 0.0
+		for driver in engine.race_drivers:
+			if str(driver.get("Status", "")) == "Na Pista" \
+			and not bool(driver.get("race_finished", false)):
+				var driver_name := str(driver.get("Nome", ""))
+				var lap_duration := _get_driver_lap_duration(
+					driver,
+					race_lap_duration
+				)
+				var time_gap := float(driver.get("TempoTotal", 0.0)) - leader_total_time
+				var progress := float(engine.current_lap) - time_gap / lap_duration
+				driver["race_progress_total"] = progress
+				driver["progress_acumulado"] = progress
+				driver["completed_laps"] = maxi(
+					int(driver.get("completed_laps", 0)),
+					maxi(0, floori(progress))
+				)
+				driver.erase("red_flag_restart_progress_origin")
+				driver.erase("red_flag_restart_grid_offset")
+			var driver_name := str(driver.get("Nome", ""))
+			var completed_laps := maxi(
+				0,
+				floori(float(driver.get("race_progress_total", 0.0)))
+			)
+			race_grid_driver_snapshots[driver_name] = driver.duplicate(true)
+			race_driver_snapshot_laps[driver_name] = completed_laps
+			race_driver_next_crossing_times[driver_name] = completed_laps + 1
+		return
 	for driver in engine.race_drivers:
 		var driver_name := str(driver.get("Nome", ""))
 		var completed_laps := maxi(0, floori(float(driver.get("race_progress_total", 0.0))))
@@ -1989,14 +2144,26 @@ func _get_driver_quali_status(driver_idx: int) -> String:
 func _get_practice_driver_status(driver: Dictionary) -> String:
 	if driver.get("practice_retired", false) == true:
 		return "Abandonou (Acidente)"
+	var current_time := engine.practice_time_elapsed
+	if simulation_running:
+		current_time += simulation_tick_accumulator
 	if driver.get("practice_queue_pending", false) == true:
-		var current_time := engine.practice_time_elapsed
-		if simulation_running:
-			current_time += simulation_tick_accumulator
 		var release_at := float(driver.get("practice_release_at", -1.0))
 		var wait_time := maxf(0.0, release_at - current_time) if release_at >= 0.0 else 0.0
 		return "Box (aguardando %.0f s)" % wait_time
+	if str(driver.get("practice_state", "Box")) == "Box":
+		var cooldown := float(driver.get("practice_ai_pit_time_left", 0.0))
+		if cooldown > 0.0:
+			return "Box (liberação em %.0f s)" % maxf(0.0, cooldown - (simulation_tick_accumulator if simulation_running else 0.0))
 	return str(driver.get("practice_state", "Box"))
+
+func _get_practice_session_driver(driver_name: String) -> Dictionary:
+	if engine == null or not engine.is_practice_session():
+		return {}
+	for session_driver in engine.active_quali_drivers:
+		if str(session_driver.get("Nome", session_driver.get("nome", ""))) == driver_name:
+			return session_driver
+	return {}
 
 func _get_driver_status(driver: Dictionary) -> String:
 	if engine == null:
@@ -2079,10 +2246,15 @@ func _get_live_race_order() -> Array:
 		if a_finished:
 			var a_finish_progress := float(a.get("race_finish_progress", a.get("race_progress_total", 0.0)))
 			var b_finish_progress := float(b.get("race_finish_progress", b.get("race_progress_total", 0.0)))
-			if not is_equal_approx(a_finish_progress, b_finish_progress):
-				return a_finish_progress > b_finish_progress
-			return float(a.get("finish_time", a.get("TempoTotal", 0.0))) \
-				< float(b.get("finish_time", b.get("TempoTotal", 0.0)))
+			var a_completed_laps := maxi(0, floori(a_finish_progress))
+			var b_completed_laps := maxi(0, floori(b_finish_progress))
+			if a_completed_laps != b_completed_laps:
+				return a_completed_laps > b_completed_laps
+			var a_finish_time := float(a.get("finish_time", a.get("TempoTotal", 0.0)))
+			var b_finish_time := float(b.get("finish_time", b.get("TempoTotal", 0.0)))
+			if not is_equal_approx(a_finish_time, b_finish_time):
+				return a_finish_time < b_finish_time
+			return a_finish_progress > b_finish_progress
 		var a_running := str(a.get("Status", "")) == "Na Pista"
 		var b_running := str(b.get("Status", "")) == "Na Pista"
 		if a_running != b_running:
@@ -2116,8 +2288,11 @@ func _update_manager_quali_ui_state() -> void:
 	var control_containers: Array[Node] = [manager_panel_container, red_flag_window]
 	for i in range(user_drivers.size()):
 		var st = _get_driver_quali_status(i)
-		var is_on_track = ("Pista" in st or "Em pista" in st or "Hot Lap" in st or "Entrada" in st)
 		var driver: Dictionary = user_drivers[i]
+		var practice_driver: Dictionary = _get_practice_session_driver(
+			str(driver.get("Nome", driver.get("nome", "")))
+		)
+		var is_on_track = ("Pista" in st or "Em pista" in st or "Hot Lap" in st or "Entrada" in st or "Saída" in st)
 		for container in control_containers:
 			if not is_instance_valid(container):
 				continue
@@ -2127,10 +2302,26 @@ func _update_manager_quali_ui_state() -> void:
 
 			if is_instance_valid(btn):
 				if engine != null and engine.is_practice_session():
-					var practice_queued: bool = driver.get("practice_queue_pending", false) == true
-					btn.text = Database.tr_text("RACE_PRACTICE_QUEUED") if practice_queued \
-						else (Database.tr_text("RACE_RECALL") if is_on_track else Database.tr_text("RACE_SEND_OUT"))
-					btn.disabled = practice_queued or driver.get("practice_retired", false) == true \
+					var practice_queued: bool = practice_driver.get("practice_queue_pending", false) == true
+					var practice_state := str(practice_driver.get("practice_state", "Box"))
+					var practice_returning := practice_state \
+						== "Volta de Entrada"
+					var recall_requested := bool(
+						practice_driver.get("practice_recall_requested", false)
+					)
+					if recall_requested:
+						btn.text = Database.tr_text("RACE_PIT_REQUESTED")
+					elif practice_queued:
+						btn.text = Database.tr_text("RACE_PRACTICE_QUEUED")
+					else:
+						btn.text = Database.tr_text("RACE_RECALL") \
+							if is_on_track else Database.tr_text("RACE_SEND_OUT")
+					var cooldown_active := int(practice_driver.get("practice_release_count", 0)) > 0 \
+						and float(practice_driver.get("practice_ai_pit_time_left", 0.0)) > 0.0
+					btn.disabled = practice_driver.is_empty() or practice_queued \
+						or practice_driver.get("practice_retired", false) == true \
+						or recall_requested or practice_returning \
+						or (practice_state == "Box" and cooldown_active) \
 						or engine.is_practice_session_complete()
 				elif engine != null and engine.is_quali_done():
 					var red_flag_strategy := engine.pending_red_flag_modal
@@ -2164,7 +2355,7 @@ func _update_manager_quali_ui_state() -> void:
 				lbl.text = Database.tr_text("TEXT_STATUS") + ": " + translated_status
 				var status_color := Color("#34d399") if is_on_track else Color("#f87171")
 				if engine != null and engine.is_practice_session() \
-				and driver.get("practice_queue_pending", false) == true:
+				and practice_driver.get("practice_queue_pending", false) == true:
 					status_color = Color("#f59e0b")
 				lbl.add_theme_color_override("font_color", status_color)
 			if is_instance_valid(position_lbl):
@@ -2416,6 +2607,7 @@ func _skip_to_end_of_session() -> void:
 					break
 				if not engine.resolve_red_flag_restart():
 					break
+				_initialize_race_grid_driver_snapshots()
 			if res.get("awaiting_manager_pit", false) or engine.current_lap == lap_before:
 				break
 			processed_laps += 1
@@ -2424,18 +2616,49 @@ func _skip_to_end_of_session() -> void:
 				await get_tree().process_frame
 		simulation_tick_accumulator = 0.0
 		race_lap_elapsed = 0.0
+		var leader_total_time := INF
+		for driver in engine.race_drivers:
+			if str(driver.get("Status", "")) == "Na Pista":
+				leader_total_time = minf(
+					leader_total_time,
+					float(driver.get("TempoTotal", 0.0))
+				)
+		if is_inf(leader_total_time):
+			leader_total_time = 0.0
+		engine.race_checkered_flag_active = true
 		for driver in engine.race_drivers:
 			var driver_name := str(driver.get("Nome", ""))
 			if str(driver.get("Status", "")) == "Na Pista" \
 			and engine.current_lap >= engine.total_laps \
 			and not engine.pending_red_flag_modal:
-				driver["race_progress_total"] = float(engine.total_laps)
-				driver["completed_laps"] = engine.total_laps
+				var lap_duration := _get_driver_lap_duration(driver, race_lap_duration)
+				var time_gap := maxf(
+					0.0,
+					float(driver.get("TempoTotal", 0.0)) - leader_total_time
+				)
+				var current_progress := maxf(
+					0.0,
+					float(engine.total_laps) - time_gap / lap_duration
+				)
+				var finish_progress := float(engine.total_laps) \
+					if is_equal_approx(time_gap, 0.0) \
+					else float(floori(current_progress) + 1)
+				var finish_time := leader_total_time \
+					+ maxf(0.0, finish_progress - current_progress) * lap_duration
+				driver["race_progress_total"] = finish_progress
+				driver["progress_acumulado"] = finish_progress
+				var classification_progress := minf(current_progress, float(engine.total_laps))
+				driver["completed_laps"] = mini(floori(classification_progress), engine.total_laps)
+				driver["race_finish_progress"] = classification_progress
+				driver["race_checkered_classification_progress"] = classification_progress
 				driver["race_finished"] = true
-				driver["finish_time"] = float(driver.get("TempoTotal", 0.0))
+				driver["Status"] = "Finalizou"
+				driver["finish_time"] = finish_time
+				driver["TempoTotal"] = finish_time
+				engine._apply_unserved_penalties_to_driver(driver)
 			race_grid_driver_snapshots[driver_name] = driver.duplicate(true)
 		if engine.current_lap >= engine.total_laps and not engine.pending_red_flag_modal:
-			_finish_race_on_leader_crossing()
+			engine.finish_race()
 		race_driver_next_crossing_times.clear()
 		race_grid_refresh_pending = true
 		_update_simulation_button()
@@ -2469,6 +2692,8 @@ func _on_btn_start_pressed() -> void:
 			return
 		if not engine.resolve_red_flag_restart():
 			return
+		_initialize_race_grid_driver_snapshots()
+		race_grid_refresh_pending = true
 
 	simulation_running = not simulation_running
 	if simulation_running and engine != null and engine.is_practice_session():
@@ -2561,6 +2786,8 @@ func _show_red_flag_modal() -> void:
 	restart_button.pressed.connect(func():
 		if not engine.resolve_red_flag_restart():
 			return
+		_initialize_race_grid_driver_snapshots()
+		race_grid_refresh_pending = true
 		red_flag_window.hide()
 		red_flag_window.queue_free()
 		red_flag_window = null
@@ -2909,7 +3136,11 @@ func _render_practice_grid() -> void:
 		var practice_state := str(driver.get("practice_state", "Box"))
 		var status_key := "RACE_PRACTICE_RETIRED" if is_retired else (
 			"RACE_PRACTICE_QUEUED" if driver.get("practice_queue_pending", false) == true
-			else ("RACE_STATUS_ON_TRACK" if practice_state == "Em pista" else "RACE_STATUS_IN_PITS")
+			else (
+				"RACE_STATUS_EXIT_LAP" if practice_state == "Volta de Saída"
+				else ("RACE_STATUS_ENTRY_LAP" if practice_state == "Volta de Entrada"
+				else ("RACE_STATUS_ON_TRACK" if practice_state == "Em pista" else "RACE_STATUS_IN_PITS"))
+			)
 		)
 		_add_cell(
 			Database.tr_text(status_key),
@@ -3160,6 +3391,7 @@ func _process(delta: float) -> void:
 		return
 
 	var refresh_ui_immediately := false
+	var race_progress_before_tick: Dictionary = {}
 	simulation_tick_accumulator += delta * _get_effective_simulation_speed()
 	if simulation_tick_accumulator >= 1.0:
 		simulation_tick_accumulator -= 1.0
@@ -3176,16 +3408,24 @@ func _process(delta: float) -> void:
 				simulation_running = false
 				refresh_ui_immediately = true
 		elif engine.is_quali_done():
+			for driver in engine.race_drivers:
+				if str(driver.get("Status", "")) == "Na Pista" \
+				and not bool(driver.get("race_finished", false)):
+					race_progress_before_tick[str(driver.get("Nome", ""))] = \
+						float(driver.get("race_progress_total", 0.0))
 			_advance_race_driver_progress()
 			engine.race_elapsed_time += 1.0
 			race_lap_elapsed += 1.0
 			race_grid_refresh_pending = true
+			var race_timing_updated := false
 			if race_lap_duration <= 0.0:
 				race_lap_duration = engine._get_base_track_lap_time()
 			if race_lap_elapsed >= race_lap_duration and not engine.is_finished():
 				if engine.current_lap < engine.total_laps:
 					race_lap_elapsed -= race_lap_duration
+					var lap_before := engine.current_lap
 					var result := engine.process_lap()
+					race_timing_updated = engine.current_lap > lap_before
 					race_grid_refresh_pending = true
 					_capture_retired_track_positions()
 					var leader_lap_time := 0.0
@@ -3202,13 +3442,15 @@ func _process(delta: float) -> void:
 							refresh_ui_immediately = true
 						else:
 							engine.resolve_red_flag_restart()
+							_initialize_race_grid_driver_snapshots()
+							race_grid_refresh_pending = true
 					elif result.get("awaiting_manager_pit", false):
 						simulation_running = false
 						refresh_ui_immediately = true
 				else:
 					race_lap_elapsed = race_lap_duration
-			_refresh_race_grid_driver_snapshots()
-			if _finish_race_on_leader_crossing():
+			_refresh_race_grid_driver_snapshots(race_timing_updated)
+			if _finish_race_on_leader_crossing(race_progress_before_tick):
 				simulation_running = false
 				refresh_ui_immediately = true
 

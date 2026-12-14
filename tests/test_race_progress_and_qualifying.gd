@@ -2,6 +2,7 @@ extends "res://addons/godot_ai/testing/test_suite.gd"
 
 const RaceEngineScript = preload("res://race_engine.gd")
 const RaceViewScript = preload("res://views/race_view.gd")
+const PreSeasonViewScript = preload("res://views/pre_season_view.gd")
 
 func suite_name() -> String:
 	return "race_progress_and_qualifying"
@@ -35,7 +36,8 @@ func test_free_practice_sessions_run_for_one_hour_and_advance_to_qualifying() ->
 		"Drivers should remain in the pits until the practice session starts"
 	)
 	assert_true(race_engine.start_practice_session(), "Practice should start")
-	race_engine.process_practice_tick(3599.0)
+	for _second in range(3599):
+		race_engine.process_practice_tick(1.0)
 	assert_true(
 		not race_engine.is_practice_session_complete(),
 		"Practice should remain active until one full simulation hour passes"
@@ -103,6 +105,7 @@ func test_manager_practice_release_is_preserved_when_session_starts() -> void:
 	race_engine.track = {
 		"PontoLargada": 0.0,
 		"SaidaBox": 0.1,
+		"EntradaBox": 0.1,
 		"ComprimentoKM": 5.0,
 		"VelocidadeMediaKMH": 180.0
 	}
@@ -154,9 +157,9 @@ func test_manager_practice_release_is_preserved_when_session_starts() -> void:
 	restored_engine.process_practice_tick(manager_release_at + 1.0)
 
 	assert_true(
-		str(restored_manager_driver["practice_state"]) == "Em pista"
-		and str(restored_ai_driver["practice_state"]) == "Box",
-		"The queued Manager driver should leave immediately without relying on the AI draw"
+		str(restored_manager_driver["practice_state"]) in ["Volta de Saída", "Em pista"]
+		and str(restored_ai_driver["practice_state"]) in ["Box", "Volta de Saída", "Em pista"],
+		"The Manager release should respect its cooldown, and AI release should remain randomized"
 	)
 	var ai_stints: Array = restored_ai_driver["practice_ai_stints"]
 	assert_true(
@@ -171,15 +174,27 @@ func test_manager_practice_release_is_preserved_when_session_starts() -> void:
 	assert_true(float(restored_manager_driver["practice_progress"]) > 0.0,
 		"A queued Manager release should begin making track progress")
 	assert_true(
+	float(restored_manager_driver["practice_ai_pit_time_left"]) == 0.0,
+	"The Manager cooldown should be consumed when leaving the garage"
+	)
+	assert_true(
 		restored_engine.request_practice_driver_recall(restored_manager_driver),
 		"The Manager should be able to recall a driver from practice"
 	)
+	restored_manager_driver["practice_state"] = "Em pista"
 	restored_manager_driver["practice_progress"] = 0.99
+	restored_manager_driver["practice_lap_duration"] = 1000.0
 	restored_engine.process_practice_tick(20.0)
 	assert_true(
-		str(restored_manager_driver["practice_state"]) == "Box"
+		str(restored_manager_driver["practice_state"]) == "Volta de Entrada"
 		and not bool(restored_manager_driver["practice_recall_requested"]),
-		"A recalled driver should return to the pits after completing its lap"
+		"A recalled driver should start an in-lap after completing its circuit"
+	)
+	restored_engine.process_practice_tick(10.0)
+	assert_true(
+		str(restored_manager_driver["practice_state"]) == "Box"
+		and float(restored_manager_driver["practice_ai_pit_time_left"]) >= 300.0,
+		"The in-lap should enter the box and start the randomized release cooldown"
 	)
 	assert_true(
 		float(restored_manager_driver["practice_tire_wear"]) < 100.0
@@ -187,12 +202,14 @@ func test_manager_practice_release_is_preserved_when_session_starts() -> void:
 		"Practice laps should consume separate tire wear without changing race tire state"
 	)
 	restored_engine._release_practice_driver(restored_ai_driver)
+	restored_ai_driver["practice_state"] = "Em pista"
 	restored_ai_driver["practice_progress"] = 0.99
 	restored_ai_driver["practice_lap_duration"] = 100.0
 	restored_ai_driver["practice_ai_laps_remaining"] = 1
 	restored_engine.water_level = 8.0
 	restored_engine.rain_intensity = 1.0
 	restored_engine.process_practice_tick(2.0)
+	restored_engine.process_practice_tick(10.0)
 	var updated_ai_stints: Array = restored_ai_driver["practice_ai_stints"]
 	assert_true(
 		str(restored_ai_driver["practice_state"]) == "Box"
@@ -201,13 +218,14 @@ func test_manager_practice_release_is_preserved_when_session_starts() -> void:
 		and str(updated_ai_stints[0]["compound"]) == "Inter",
 		"AI drivers should select a new stint based on current rain conditions"
 	)
+	restored_ai_driver["practice_ai_pit_time_left"] = 0.0
 	var ai_release_attempts := 0
 	while str(restored_ai_driver["practice_state"]) == "Box" \
 	and ai_release_attempts < 100:
 		restored_engine.process_practice_tick(3.14)
 		ai_release_attempts += 1
 	assert_true(
-		str(restored_ai_driver["practice_state"]) == "Em pista"
+		str(restored_ai_driver["practice_state"]) in ["Volta de Saída", "Em pista"]
 		and ai_release_attempts > 0
 		and float(restored_ai_driver["practice_tire_wear"]) == 100.0
 		and str(restored_ai_driver["tire_compound"]) == str(updated_ai_stints[0]["compound"]),
@@ -384,16 +402,23 @@ func test_qualifying_release_queue_uses_randomized_cooldown() -> void:
 	race_engine.active_quali_drivers = [first_ai, manager_driver]
 	race_engine._queue_quali_drivers_for_phase()
 
-	assert_true(bool(first_ai["quali_queue_pending"]), "AI release should be queued")
+	assert_true(
+		not bool(first_ai["quali_queue_pending"])
+		and float(first_ai["timer_state"]) >= 2.0
+		and float(first_ai["timer_state"]) <= 4.0,
+		"AI drivers should wait for a randomized cooldown before their first release draw"
+	)
 	assert_true(not bool(manager_driver["quali_queue_pending"]), "Manager driver waits for a release order")
+	manager_driver["timer_state"] = 0.0
 	assert_true(
 		race_engine.request_quali_driver_release(manager_driver, "Medium", "Normal"),
 		"Manager release request should enter the queue"
 	)
-	var cooldown := float(manager_driver["quali_release_at"]) - float(first_ai["quali_release_at"])
 	assert_true(
-		cooldown >= 2.0 and cooldown <= 4.0,
-		"Queued releases should be separated by 2 to 4 seconds"
+		bool(manager_driver["quali_queue_pending"])
+		and float(manager_driver["quali_release_at"]) == 0.0
+		and float(first_ai["timer_state"]) > 0.0,
+		"Manual release requests should not bypass or inherit the AI cooldown"
 	)
 
 func test_manager_qualifying_release_starts_from_the_queue() -> void:
@@ -515,48 +540,496 @@ func test_leader_crossing_finishes_race_without_extra_laps_for_lapped_drivers() 
 	var race_engine = RaceEngineScript.new()
 	race_engine.total_laps = 10
 	race_engine.current_lap = 9
+	race_engine.race_elapsed_time = 100.0
 	race_engine.race_drivers = [
 		{
 			"Nome": "Leader",
 			"Status": "Na Pista",
-			"race_progress_total": 10.0,
-			"race_finished": true,
-			"finish_time": 1000.0,
+			"race_progress_total": 9.9,
 			"pit_stops": 1,
-			"completed_laps": 10,
+			"normal_lap_time": 100.0,
 			"TempoTotal": 1000.0
 		},
 		{
 			"Nome": "One lap back",
 			"Status": "Na Pista",
 			"race_progress_total": 9.0,
-			"completed_laps": 9,
 			"pit_stops": 1,
+			"normal_lap_time": 100.0,
 			"TempoTotal": 1100.0
 		},
 		{
 			"Nome": "Two laps back",
 			"Status": "Na Pista",
 			"race_progress_total": 8.0,
-			"completed_laps": 8,
 			"pit_stops": 1,
+			"normal_lap_time": 100.0,
 			"TempoTotal": 1050.0
 		}
 	]
 	race_view.engine = race_engine
+	race_view.race_lap_duration = 100.0
+	race_engine.race_drivers[0]["race_progress_total"] = 10.0
 
+	race_engine.current_lap = 10
+	assert_true(
+		not race_view._finish_race_on_leader_crossing({
+			"Leader": 9.9,
+			"One lap back": 9.0,
+			"Two laps back": 8.0
+		}),
+		"Leader crossing should start the checkered flag without ending the race"
+	)
+	assert_true(not race_engine.is_finished(), "Other cars must finish at their own crossings")
+	assert_true(
+		str(race_engine.race_drivers[0]["Status"]) == "Finalizou",
+		"Leader should be finished at its own crossing"
+	)
+	assert_true(
+		int(race_engine.race_drivers[0]["completed_laps"]) == 10,
+		"Winner should complete the final lap"
+	)
+
+	race_engine.race_elapsed_time = 200.0
+	race_engine.race_drivers[1]["race_progress_total"] = 10.0
+	race_engine.race_drivers[2]["race_progress_total"] = 9.0
 	assert_true(
 		race_view._finish_race_on_leader_crossing(),
-		"Leader crossing the finish line should end the race"
+		"Race should finish after the remaining cars cross the line"
 	)
-	assert_true(race_engine.is_finished(), "Race should finish at the leader's line crossing")
-	assert_true(race_engine.current_lap == race_engine.total_laps, "Winner should complete the final lap")
+	assert_true(race_engine.is_finished(), "All individual finishers should complete the race")
 	assert_true(
 		float(race_engine.race_drivers[1]["race_finish_progress"])
 		> float(race_engine.race_drivers[2]["race_finish_progress"]),
 		"Race order should follow distance, keeping the one-lap-back driver ahead"
 	)
 	assert_true(
-		int(race_engine.race_drivers[1]["completed_laps"]) == 9,
-		"Trailing drivers should not receive extra completed laps at race finish"
+		int(race_engine.race_drivers[1]["completed_laps"]) == 9
+		and int(race_engine.race_drivers[2]["completed_laps"]) == 8,
+		"Lapped cars should retain their distance when they finish after the leader"
+	)
+	assert_true(
+		str(race_engine.race_drivers[1]["Status"]) == "Finalizou"
+		and str(race_engine.race_drivers[2]["Status"]) == "Finalizou"
+		and float(race_engine.race_drivers[1]["finish_time"])
+			>= float(race_engine.race_drivers[0]["finish_time"]),
+		"Trailing cars should finish after the leader, without extra classified laps"
+	)
+
+func test_unserved_finish_penalty_changes_order_at_individual_crossing() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.total_laps = 10
+	race_engine.current_lap = 9
+	race_engine.race_elapsed_time = 100.0
+	race_engine.race_drivers = [
+		{
+			"Nome": "Leader",
+			"Status": "Na Pista",
+			"race_progress_total": 9.9,
+			"normal_lap_time": 100.0,
+			"pit_stops": 1
+		},
+		{
+			"Nome": "Penalized",
+			"Status": "Na Pista",
+			"race_progress_total": 9.8,
+			"normal_lap_time": 100.0,
+			"pit_stops": 1,
+			"penalties": [{"type": "time", "seconds": 5, "status": "pending"}]
+		},
+		{
+			"Nome": "Clean",
+			"Status": "Na Pista",
+			"race_progress_total": 9.7,
+			"normal_lap_time": 100.0,
+			"pit_stops": 1,
+			"penalties": []
+		}
+	]
+	var race_view = RaceViewScript.new()
+	race_view.engine = race_engine
+	race_view.race_lap_duration = 100.0
+	race_engine.race_drivers[0]["race_progress_total"] = 10.0
+
+	race_view._finish_race_on_leader_crossing({
+		"Leader": 9.9,
+		"Penalized": 9.8,
+		"Clean": 9.7
+	})
+	race_engine.race_elapsed_time = 101.0
+	race_engine.race_drivers[2]["race_progress_total"] = 10.0
+	race_view._finish_race_on_leader_crossing()
+	race_engine.race_elapsed_time = 102.0
+	race_engine.race_drivers[1]["race_progress_total"] = 10.0
+	race_view._finish_race_on_leader_crossing()
+
+	assert_true(
+		str(race_engine.race_drivers[1]["Nome"]) == "Clean"
+		and float(race_engine.race_drivers[1]["finish_time"])
+			< float(race_engine.race_drivers[2]["finish_time"]),
+		"An unserved five-second penalty should put a one-second-behind finisher behind"
+	)
+	assert_true(
+		str(race_engine.race_drivers[2]["penalties"][0]["status"]) == "time_added",
+		"Pending penalty should be applied as the driver crosses after the flag"
+	)
+
+func test_finish_applies_pending_penalties_after_drivers_are_marked_finished() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.total_laps = 10
+	race_engine.race_drivers = [
+		{
+			"Nome": "Time penalty",
+			"Status": "Finalizou",
+			"TempoTotal": 100.0,
+			"race_finish_progress": 10.0,
+			"pit_stops": 1,
+			"penalties": [{"type": "time", "seconds": 5, "status": "pending"}]
+		},
+		{
+			"Nome": "Drive through",
+			"Status": "Finalizou",
+			"TempoTotal": 110.0,
+			"race_finish_progress": 9.0,
+			"pit_stops": 1,
+			"penalties": [{"type": "drive_through", "seconds": 0, "status": "pending"}]
+		},
+		{
+			"Nome": "Clean finisher",
+			"Status": "Finalizou",
+			"TempoTotal": 102.0,
+			"race_finish_progress": 9.8,
+			"pit_stops": 1,
+			"penalties": []
+		}
+	]
+
+	race_engine.finish_race()
+
+	var time_penalty_driver: Dictionary = {}
+	var drive_through_driver: Dictionary = {}
+	for driver in race_engine.race_drivers:
+		if str(driver.get("Nome", "")) == "Time penalty":
+			time_penalty_driver = driver
+		elif str(driver.get("Nome", "")) == "Drive through":
+			drive_through_driver = driver
+
+	assert_true(
+		is_equal_approx(float(time_penalty_driver["TempoTotal"]), 105.0)
+		and str(time_penalty_driver["penalties"][0]["status"]) == "time_added",
+		"Pending time penalties should be applied to finishers"
+	)
+	assert_true(
+		is_equal_approx(float(drive_through_driver["TempoTotal"]), 130.0)
+		and str(drive_through_driver["penalties"][0]["status"]) == "time_added",
+		"Unserved drive-throughs should add their finish-time penalty"
+	)
+	assert_true(
+		str(race_engine.race_drivers[1]["Nome"]) == "Clean finisher",
+		"Time penalties should affect order among drivers on the same lap"
+	)
+
+func test_red_flag_restart_aligns_active_drivers_on_the_start_line() -> void:
+	var race_engine = RaceEngineScript.new()
+	var previous_game_mode := Database.game_mode
+	Database.game_mode = "observer"
+	race_engine.track = {
+		"PontoLargada": 0.2,
+		"ComprimentoKM": 5.0,
+		"VelocidadeMediaKMH": 180.0
+	}
+	race_engine.current_lap = 5
+	race_engine.pending_red_flag_modal = true
+	race_engine.race_drivers = [
+		{
+			"Nome": "Leader",
+			"Status": "Na Pista",
+			"race_progress_total": 4.8,
+			"TempoTotal": 120.0,
+			"tire_compound": "Medium",
+			"used_compounds": ["Medium"],
+			"pit_stops": 1
+		},
+		{
+			"Nome": "Chaser",
+			"Status": "Na Pista",
+			"race_progress_total": 4.4,
+			"TempoTotal": 125.0,
+			"tire_compound": "Hard",
+			"used_compounds": ["Hard"],
+			"pit_stops": 1
+		}
+	]
+
+	assert_true(race_engine.resolve_red_flag_restart(), "The restart should resolve")
+	Database.game_mode = previous_game_mode
+	var leader_progress := float(race_engine.race_drivers[0]["race_progress_total"])
+	var chaser_progress := float(race_engine.race_drivers[1]["race_progress_total"])
+	var race_view = RaceViewScript.new()
+	race_view.engine = race_engine
+	assert_true(
+		absf(leader_progress - 4.8) < 0.0001
+		and absf(chaser_progress - 4.4) < 0.0001,
+		"Restarting should preserve completed distance and lapped-car order"
+	)
+	assert_true(
+		absf(
+			race_view._get_driver_map_position(race_engine.race_drivers[0])
+			- race_view._get_driver_map_position(race_engine.race_drivers[1])
+		) < 0.003,
+		"Active cars should be visually aligned at the restart grid"
+	)
+
+func test_race_gap_closes_when_the_trailing_driver_is_faster() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.is_race_running = true
+	var leader := {
+		"Nome": "Leader",
+		"Status": "Na Pista",
+		"race_progress_total": 0.0,
+		"normal_lap_time": 90.0
+	}
+	var trailing := {
+		"Nome": "Trailing",
+		"Status": "Na Pista",
+		"race_progress_total": -0.067 / 90.0,
+		"normal_lap_time": 89.843
+	}
+	race_engine.race_drivers = [leader, trailing]
+	var race_view = RaceViewScript.new()
+	race_view.engine = race_engine
+	race_view.race_lap_duration = 90.0
+	var initial_gap := race_view._get_driver_live_gap(trailing, leader)
+	leader["race_progress_total"] = 1.0
+	trailing["race_progress_total"] = -0.067 / 90.0 + 90.0 / 89.843
+	var updated_gap := race_view._get_driver_live_gap(trailing, leader)
+
+	assert_true(
+		updated_gap < initial_gap and updated_gap < 0.0
+		and absf(updated_gap + 0.09) < 0.01,
+		"A 0.157s faster lap should turn a 0.067s deficit into a 0.09s lead"
+	)
+
+func test_normal_race_pace_restores_after_vsc() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.safety_car_status = "VSC"
+	var driver := {
+		"Nome": "Driver",
+		"normal_lap_time": 90.0,
+		"LastLapTime": 112.5
+	}
+	var race_view = RaceViewScript.new()
+	race_view.engine = race_engine
+	race_view.race_lap_duration = 90.0
+	var vsc_rate := race_view._get_driver_progress_rate(driver)
+	race_engine.safety_car_status = "NONE"
+	var green_rate := race_view._get_driver_progress_rate(driver)
+
+	assert_true(
+		absf(vsc_rate - 1.0 / 112.5) < 0.00001
+		and absf(green_rate - 1.0 / 90.0) < 0.00001,
+		"Normal pace should be restored as soon as VSC ends"
+	)
+
+func test_practice_routes_use_pit_exit_and_entry_anchors() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.track = {
+		"PontoLargada": 0.2,
+		"SaidaBox": 0.1,
+		"EntradaBox": 0.5
+	}
+	assert_true(
+		absf(race_engine._get_practice_outlap_distance() - 0.1) < 0.0001,
+		"The out-lap should run from the pit exit to the start-finish line"
+	)
+	assert_true(
+		absf(race_engine._get_practice_inlap_distance() - 0.3) < 0.0001,
+		"The in-lap should run from the start-finish line to pit entry"
+	)
+
+func test_practice_first_release_has_no_cooldown_but_releases_afterwards_do() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.quali_phase = "FP1"
+	race_engine.practice_session_started = true
+	var driver := {
+		"Nome": "Manager Driver",
+		"manager_controlled": true,
+		"practice_state": "Box",
+		"practice_release_count": 0,
+		"practice_ai_pit_time_left": 0.0,
+		"practice_lap_duration": 100.0,
+		"practice_progress": 0.0
+	}
+	race_engine.active_quali_drivers = [driver]
+
+	assert_true(
+		race_engine.request_practice_driver_release(driver, "Hard", "Normal"),
+		"The initial session release should not wait for a cooldown"
+	)
+	race_engine.process_practice_tick(0.1)
+	assert_true(
+		str(driver["practice_state"]) == "Volta de Saída"
+		and float(driver["practice_ai_pit_time_left"]) == 0.0
+		and int(driver["practice_release_count"]) == 1,
+		"The first release should begin immediately without starting a cooldown"
+	)
+	assert_true(
+		race_engine.request_practice_driver_recall(driver)
+		and bool(driver["practice_recall_requested"]),
+		"A driver should be recallable while still on the out-lap"
+	)
+
+	driver["practice_state"] = "Box"
+	driver["practice_release_at"] = -1.0
+	driver["practice_queue_pending"] = false
+	driver["practice_recall_requested"] = false
+	driver["practice_ai_pit_time_left"] = 10.0
+	assert_true(
+		not race_engine.request_practice_driver_release(driver, "Medium", "Normal"),
+		"A second release should wait until the cooldown expires"
+	)
+	race_engine.process_practice_tick(10.0)
+	assert_true(
+		race_engine.request_practice_driver_release(driver, "Medium", "Normal"),
+		"A second release should be allowed once the cooldown reaches zero"
+	)
+
+func test_practice_strategy_status_shows_remaining_box_cooldown() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.quali_phase = "FP1"
+	race_engine.practice_time_elapsed = 100.0
+	var driver := {
+		"Nome": "Manager Driver",
+		"manager_controlled": true,
+		"practice_state": "Box",
+		"practice_ai_pit_time_left": 65.0
+	}
+	var race_view = RaceViewScript.new()
+	race_view.engine = race_engine
+
+	assert_true(
+		"65 s" in race_view._get_practice_driver_status(driver),
+		"The strategy status should show the cooldown without a progress bar"
+	)
+
+func test_custom_team_cash_breakdown_matches_the_calculated_balance() -> void:
+	var preseason_view = PreSeasonViewScript.new()
+	preseason_view.is_manager_offseason = false
+	preseason_view.is_existing_team_mode = false
+	preseason_view.budget_breakdown_label = Label.new()
+	preseason_view._recalculate_budget()
+	assert_true(
+		is_equal_approx(preseason_view.initial_budget, 100.0)
+		and is_equal_approx(preseason_view.remaining_budget, 100.0),
+		"Custom teams should start with the same $100M cash shown by the calculation"
+	)
+
+	preseason_view.selected_drivers = [
+		{"salario": 19.9},
+		{"salario": 23.3}
+	]
+	preseason_view.selected_sponsors = [{"valor_temporada": 34.2}]
+	preseason_view.selected_engine = {"preco": 22.5}
+	preseason_view.selected_chassis = {"preco": 22.4}
+	preseason_view._recalculate_budget()
+
+	assert_true(
+		absf(preseason_view.remaining_budget - 46.1) < 0.001,
+		"Cash should reconcile sponsors, salaries, engine, and chassis costs"
+	)
+	for amount in ["100.0", "34.2", "43.2", "22.5", "22.4"]:
+		assert_true(
+			amount in preseason_view.budget_breakdown_label.text,
+			"Budget breakdown should expose the $%sM component in '%s'"
+				% [amount, preseason_view.budget_breakdown_label.text]
+		)
+	preseason_view.budget_breakdown_label.free()
+	preseason_view.free()
+
+func test_preseason_release_request_has_consistent_status_and_action_labels() -> void:
+	var preseason_view = PreSeasonViewScript.new()
+	var queued_driver := {
+		"status": "Nos Boxes",
+		"release_requested": true
+	}
+
+	assert_true(
+		preseason_view._get_preseason_display_status(queued_driver)
+			== Database.tr_text("PRESEASON_RELEASE_QUEUED")
+		and preseason_view._get_preseason_driver_action_label(queued_driver)
+			== Database.tr_text("PRESEASON_CANCEL_RELEASE"),
+		"A queued release should be visible and cancellable while the simulation is paused"
+	)
+	queued_driver["release_requested"] = false
+	assert_true(
+		preseason_view._get_preseason_display_status(queued_driver)
+			== Database.tr_text("RACE_STATUS_IN_PITS")
+		and preseason_view._get_preseason_driver_action_label(queued_driver)
+			== Database.tr_text("RACE_SEND_OUT"),
+		"Canceling a queued release should immediately restore the in-pit state"
+	)
+	queued_driver["status"] = "Volta de Saída"
+	assert_true(
+		preseason_view._get_preseason_display_status(queued_driver)
+			== Database.tr_text("RACE_STATUS_EXIT_LAP")
+		and preseason_view._get_preseason_driver_action_label(queued_driver)
+			== Database.tr_text("RACE_RECALL"),
+		"An out-lap driver should immediately offer the recall action"
+	)
+	preseason_view.free()
+
+func test_safety_car_limits_progress_through_the_pit_lane() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.current_lap = 3
+	race_engine.race_elapsed_time = 12.0
+	race_engine.safety_car_status = "SC"
+	var race_view = RaceViewScript.new()
+	race_view.engine = race_engine
+	race_view.race_lap_duration = 100.0
+	race_view.race_driver_map_pit_routes["Pitting Driver"] = {
+		"route_id": 1,
+		"normal_lap_duration": 100.0,
+		"entry_duration": 2.0,
+		"stop_duration": 20.0,
+		"pit_lane_fraction": 0.5
+	}
+	var driver := {
+		"Nome": "Pitting Driver",
+		"map_pit_lap": 3,
+		"map_pit_route_id": 1,
+		"map_pit_started_at": 0.0,
+		"map_pit_lap_duration": 120.0,
+		"map_pit_normal_lap_duration": 100.0
+	}
+
+	var progress_rate := race_view._get_driver_progress_rate(driver)
+
+	assert_true(
+		absf(progress_rate - 1.0 / 145.0) < 0.00001,
+		"A pit stop during SC must not advance the driver faster than SC pace"
+	)
+
+	var leader := {
+		"Nome": "Leader",
+		"Status": "Na Pista",
+		"race_progress_total": 1.0,
+		"normal_lap_time": 100.0,
+		"LastLapTime": 100.0
+	}
+	driver["Status"] = "Na Pista"
+	driver["race_progress_total"] = 0.99
+	driver["is_in_pit"] = true
+	driver["normal_lap_time"] = 100.0
+	driver["LastLapTime"] = 100.0
+	race_engine.safety_car_phase = "BOXING"
+	race_engine.safety_car_leader_lap_duration = 145.0
+	race_engine.safety_car_regroup_duration_seconds = 100.0
+	race_engine.safety_car_regroup_elapsed_seconds = 100.0
+	var safety_car_order: Array[String] = ["Leader", "Pitting Driver"]
+	race_engine.safety_car_order = safety_car_order
+	race_engine.race_drivers = [leader, driver]
+	race_view._advance_safety_car_driver_progress()
+	assert_true(
+		float(driver["race_progress_total"]) < float(leader["race_progress_total"]),
+		"A pitting car should not jump ahead of the SC pack and then lose places"
 	)
