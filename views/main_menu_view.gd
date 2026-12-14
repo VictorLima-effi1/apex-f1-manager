@@ -212,7 +212,9 @@ func build_ui() -> void:
 	footer.add_theme_font_size_override("font_size", 12)
 	footer.add_theme_color_override("font_color", Color("516176ff"))
 	add_child(footer)
-
+	
+	_add_champion_bottom_left_image()
+	
 func _create_styled_button(text: String, callable: Callable) -> Button:
 	var btn = Button.new()
 	btn.text = text
@@ -821,3 +823,50 @@ func _show_custom_modal(title: String, message: String) -> void:
 	margin.add_child(vbox)
 	card.add_child(margin)
 	center.add_child(card)
+
+const CHAMPION_BG_PATH := "res://assets/icons/nicoh_bg.png"
+
+func _add_champion_bottom_left_image() -> void:
+	var tex: Texture2D = load(CHAMPION_BG_PATH)
+	if tex == null:
+		push_warning("Imagem não encontrada em: " + CHAMPION_BG_PATH)
+		return
+
+	var img_rect := TextureRect.new()
+	img_rect.name = "ChampionBottomLeftBg"
+	img_rect.texture = tex
+
+	# Ignora cliques do mouse para nunca bloquear botões ou modais por cima
+	img_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	# [AJUSTE 2] Modo de escala e proporção da imagem
+	img_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	img_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+
+	# Ancora o nó no canto inferior esquerdo da tela/controle pai
+	img_rect.anchor_left = 0.0
+	img_rect.anchor_right = 0.0
+	img_rect.anchor_top = 1.0
+	img_rect.anchor_bottom = 1.0
+
+	# [AJUSTE 3] Tamanho do bloco da imagem (largura, altura) em pixels
+	var bg_size := Vector2(1260.0, 780.0)
+
+	# margin_x positivo afasta para a direita; margin_y positivo afasta para cima
+	var margin_x := -260.0
+	var margin_y := -83.0
+
+	img_rect.offset_left = margin_x
+	img_rect.offset_right = margin_x + bg_size.x
+	img_rect.offset_top = -margin_y - bg_size.y
+	img_rect.offset_bottom = -margin_y
+
+	# [AJUSTE 5] Transparência / tom da imagem (1.0 = opacidade total; 0.5 = semi-transparente)
+	img_rect.modulate = Color(1.0, 1.0, 1.0, 1.0)
+
+	add_child(img_rect)
+
+	# [AJUSTE 6] Ordem na árvore:
+	# - move_child(..., 0) deixa ATRÁS do card central e dos botões (recomendado para fundo)
+	# - Se quiser que fique NA FRENTE do fundo quadriculado mas ATRÁS do card central, use move_child(..., 1)
+	move_child(img_rect, 0)
