@@ -282,7 +282,7 @@ func initialize_safety_car_state() -> void:
 			var progress_gap := leader_progress - float(
 				driver.get("race_progress_total", 0.0)
 			)
-			if progress_gap >= 0.5:
+			if progress_gap >= 1.0:
 				safety_car_unlapping_drivers.append(driver_name)
 
 func clear_safety_car() -> void:

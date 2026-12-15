@@ -61,6 +61,96 @@ func test_post_pit_handoff_preserves_position_and_normal_speed() -> void:
 		"After pit service, map position should remain synchronized with live race progress"
 	)
 
+func test_pit_lane_progress_matches_the_map_route() -> void:
+	var race_view = RaceViewScript.new()
+	var race_engine = RaceEngineScript.new()
+	race_engine.track = {
+		"PontoLargada": 0.0,
+		"EntradaBox": 0.5,
+		"SaidaBox": 0.8
+	}
+	race_engine.current_lap = 4
+	race_engine.race_elapsed_time = 105.0
+	race_engine.safety_car_status = "SC"
+	race_view.engine = race_engine
+	race_view.race_lap_duration = 100.0
+	var driver := {
+		"Nome": "Driver",
+		"map_pit_lap": 4,
+		"map_pit_route_id": 1,
+		"map_pit_entry_progress": 0.5,
+		"map_pit_started_at": 100.0,
+		"map_pit_stop_duration": 10.0,
+		"map_pit_lap_duration": 110.0,
+		"map_pit_normal_lap_duration": 100.0
+	}
+
+	var route: Dictionary = race_view._get_driver_map_pit_route(
+		driver,
+		"Driver",
+		0.0
+	)
+	assert_true(
+		absf(
+			float(route["pit_lane_fraction"]) / float(route["stop_duration"])
+			- race_view._get_driver_progress_rate(driver)
+		) < 0.0001,
+		"Race progress and the map route should use the same pit-lane speed"
+	)
+	assert_true(
+		float(route["stop_duration"]) >= 43.5,
+		"The route should extend so the driver reaches the pit exit without exceeding SC pace"
+	)
+	var exit_position := race_view._get_driver_map_pit_progress(
+		route,
+		float(route["route_duration"])
+	)
+	var one_second_after_exit := race_view._get_driver_map_pit_progress(
+		route,
+		float(route["route_duration"]) + 1.0
+	)
+	assert_true(
+		absf(fposmod(one_second_after_exit - exit_position, 1.0) - 1.0 / 145.0) < 0.0001,
+		"Map progress after a pit stop should use the current SC pace"
+	)
+	race_view.free()
+
+func test_pit_marker_stays_on_continuous_race_progress() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.track = {
+		"PontoLargada": 0.1,
+		"EntradaBox": 0.5,
+		"SaidaBox": 0.8
+	}
+	race_engine.current_lap = 3
+	race_engine.race_elapsed_time = 5.0
+	var race_view = RaceViewScript.new()
+	race_view.engine = race_engine
+	race_view.race_lap_duration = 100.0
+	race_view.race_driver_map_pit_routes["Driver"] = {
+		"route_id": 1,
+		"start_progress": 0.2,
+		"entry_fraction": 0.4,
+		"entry_duration": 40.0,
+		"stop_duration": 30.0,
+		"route_duration": 70.0,
+		"normal_lap_duration": 100.0
+	}
+	var driver := {
+		"Nome": "Driver",
+		"race_progress_total": 1.2,
+		"map_pit_lap": 3,
+		"map_pit_route_id": 1,
+		"map_pit_started_at": 0.0,
+		"map_pit_lap_duration": 110.0
+	}
+
+	assert_true(
+		absf(race_view._get_driver_map_position(driver) - 0.3) < 0.0001,
+		"Pit markers should use the same continuous race progress as the timing gaps"
+	)
+	race_view.free()
+
 func test_pit_status_clears_after_service_and_pit_lap() -> void:
 	var race_view = track(RaceViewScript.new())
 	var race_engine = RaceEngineScript.new()

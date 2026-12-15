@@ -1338,7 +1338,7 @@ func _run_fast_simulation(by_season: bool, amount: int) -> void:
 	if by_season:
 		for s in range(amount):
 			while Database.current_gp <= Database.tracks.size():
-				Database.simulate_current_gp_fast()
+				Database.simulate_current_gp_fast(false)
 				await get_tree().process_frame
 			Database.end_season_and_advance_year()
 	else:

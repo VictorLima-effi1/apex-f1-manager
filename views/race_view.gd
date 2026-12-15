@@ -861,10 +861,10 @@ func _update_practice_track_map_positions() -> void:
 		var map_progress := progress
 		if practice_state == "Volta de Saída":
 			var exit_progress := fposmod(
-				start_finish + direction_sign * engine._get_practice_pit_exit_progress(),
+				engine._get_practice_pit_exit_progress(),
 				1.0
 			)
-			map_progress = exit_progress + direction_sign * minf(
+			map_progress = exit_progress + minf(
 				progress,
 				engine._get_practice_outlap_distance()
 			)
@@ -881,8 +881,6 @@ func _update_practice_track_map_positions() -> void:
 	track_map_renderer.set_car_markers(marker_data)
 
 func _get_driver_map_position(driver: Dictionary, _grid_index: int = 0) -> float:
-	var driver_name := str(driver.get("Nome", ""))
-	var race_time := engine.race_elapsed_time + simulation_tick_accumulator
 	var current_progress := _get_driver_live_progress(driver)
 	var race_position := fposmod(
 		_get_start_finish_progress() + _get_track_direction_sign() * fposmod(current_progress, 1.0),
@@ -899,16 +897,6 @@ func _get_driver_map_position(driver: Dictionary, _grid_index: int = 0) -> float
 			),
 			1.0
 		)
-	if _has_driver_map_pit_route(driver):
-		var pit_started_at := float(driver.get("map_pit_started_at", engine.race_elapsed_time))
-		if race_time >= pit_started_at:
-			var route := _get_driver_map_pit_route(
-				driver,
-				driver_name,
-				race_position
-			)
-			var pit_elapsed := race_time - pit_started_at
-			return _get_driver_map_progress_after_pit(route, pit_elapsed, race_position)
 	return race_position
 
 func _has_driver_map_pit_route(driver: Dictionary) -> bool:
@@ -923,6 +911,24 @@ func _get_driver_map_pit_route(driver: Dictionary, driver_name: String, start_pr
 	var route_id := int(driver.get("map_pit_route_id", pit_lap))
 	var existing_route: Dictionary = race_driver_map_pit_routes.get(driver_name, {})
 	if int(existing_route.get("route_id", existing_route.get("lap", -1))) == route_id:
+		var existing_entry_duration := float(existing_route.get("entry_fraction", 0.0)) \
+			* float(existing_route.get("normal_lap_duration", 1.0)) \
+			* _get_neutralization_lap_time_multiplier()
+		var existing_lane_duration := float(existing_route.get("pit_lane_fraction", 0.0)) \
+			* float(existing_route.get("normal_lap_duration", 1.0)) \
+			* _get_neutralization_lap_time_multiplier()
+		var route_changed := false
+		if existing_entry_duration > float(existing_route.get("entry_duration", 0.0)):
+			existing_route["entry_duration"] = existing_entry_duration
+			route_changed = true
+		if existing_lane_duration > float(existing_route.get("stop_duration", 0.0)):
+			existing_route["stop_duration"] = existing_lane_duration
+			route_changed = true
+		if route_changed:
+			existing_route["route_duration"] = float(
+				existing_route.get("entry_duration", 0.0)
+			) + float(existing_route.get("stop_duration", 0.0))
+			race_driver_map_pit_routes[driver_name] = existing_route
 		return existing_route
 
 	var direction_sign := _get_track_direction_sign()
@@ -938,8 +944,19 @@ func _get_driver_map_pit_route(driver: Dictionary, driver_name: String, start_pr
 	var normal_lap_duration := float(driver.get("map_pit_normal_lap_duration", track_lap_duration))
 	if normal_lap_duration <= 0.0 or normal_lap_duration >= 900.0:
 		normal_lap_duration = track_lap_duration
-	var entry_duration := start_to_entry * normal_lap_duration
+	var neutralization_multiplier := _get_neutralization_lap_time_multiplier()
+	var entry_duration := start_to_entry * normal_lap_duration \
+		* neutralization_multiplier
 	var stop_duration := float(driver.get("map_pit_stop_duration", 0.0))
+	var pit_lane_fraction := fposmod(
+		(exit_progress - entry_progress) * direction_sign,
+		1.0
+	)
+	stop_duration = maxf(
+		stop_duration,
+		pit_lane_fraction * normal_lap_duration \
+			* _get_neutralization_lap_time_multiplier()
+	)
 	var route := {
 		"lap": pit_lap,
 		"route_id": route_id,
@@ -947,7 +964,7 @@ func _get_driver_map_pit_route(driver: Dictionary, driver_name: String, start_pr
 		"entry_progress": entry_progress,
 		"exit_progress": exit_progress,
 		"entry_fraction": start_to_entry,
-		"pit_lane_fraction": fposmod((exit_progress - entry_progress) * direction_sign, 1.0),
+		"pit_lane_fraction": pit_lane_fraction,
 		"entry_duration": entry_duration,
 		"stop_duration": stop_duration,
 		"route_duration": entry_duration + stop_duration,
@@ -983,7 +1000,11 @@ func _get_driver_map_pit_progress(route: Dictionary, elapsed: float) -> float:
 		)
 
 	var post_pit_elapsed := maxf(0.0, elapsed - entry_duration - stop_duration)
-	var normal_lap_duration := maxf(1.0, float(route.get("normal_lap_duration", 1.0)))
+	var normal_lap_duration := maxf(
+		1.0,
+		float(route.get("normal_lap_duration", 1.0))
+			* _get_neutralization_lap_time_multiplier()
+	)
 	return fposmod(
 		float(route.get("exit_progress", _get_start_finish_progress()))
 		+ direction_sign * post_pit_elapsed / normal_lap_duration,
@@ -1005,10 +1026,16 @@ func _is_driver_in_active_pit_stop(driver: Dictionary) -> bool:
 	var driver_name := str(driver.get("Nome", ""))
 	var route: Dictionary = race_driver_map_pit_routes.get(driver_name, {})
 	if route.is_empty():
+		var progress := float(driver.get("race_progress_total", 0.0))
+		var route_start_progress := fposmod(
+			_get_start_finish_progress()
+			+ _get_track_direction_sign() * fposmod(progress, 1.0),
+			1.0
+		)
 		route = _get_driver_map_pit_route(
 			driver,
 			driver_name,
-			last_track_map_positions.get(driver_name, _get_start_finish_progress())
+			route_start_progress
 		)
 	var entry_duration := float(route.get("entry_duration", 0.0))
 	var stop_duration := float(route.get("stop_duration", 0.0))
@@ -1091,13 +1118,17 @@ func _get_driver_progress_rate(driver: Dictionary) -> float:
 	var snapshot: Dictionary = race_grid_driver_snapshots.get(driver_name, driver)
 	var lap_duration := _get_driver_lap_duration(snapshot, race_lap_duration)
 	if _has_driver_map_pit_route(driver):
-		var route: Dictionary = race_driver_map_pit_routes.get(driver_name, {})
-		if route.is_empty():
-			route = _get_driver_map_pit_route(
-				driver,
-				driver_name,
-				last_track_map_positions.get(driver_name, _get_start_finish_progress())
-			)
+		var progress := float(driver.get("race_progress_total", 0.0))
+		var route_start_progress := fposmod(
+			_get_start_finish_progress()
+			+ _get_track_direction_sign() * fposmod(progress, 1.0),
+			1.0
+		)
+		var route := _get_driver_map_pit_route(
+			driver,
+			driver_name,
+			route_start_progress
+		)
 		lap_duration = maxf(1.0, float(route.get("normal_lap_duration", lap_duration)))
 		var pit_elapsed := engine.race_elapsed_time + simulation_tick_accumulator \
 			- float(driver.get("map_pit_started_at", engine.race_elapsed_time))
@@ -1106,25 +1137,23 @@ func _get_driver_progress_rate(driver: Dictionary) -> float:
 		if pit_elapsed >= entry_duration and pit_elapsed < entry_duration + stop_duration:
 			var pit_lane_rate := float(route.get("pit_lane_fraction", 0.0)) \
 				/ maxf(1.0, stop_duration)
-			var neutralized_lap_duration := lap_duration
-			match engine.safety_car_status:
-				"SC":
-					neutralized_lap_duration *= 1.45
-				"VSC":
-					neutralized_lap_duration *= 1.25
-				"YELLOW":
-					neutralized_lap_duration *= 1.15
-			return minf(pit_lane_rate, 1.0 / neutralized_lap_duration)
-	var neutralization_multiplier := 1.0
-	match engine.safety_car_status:
-		"SC":
-			neutralization_multiplier = 1.45
-		"VSC":
-			neutralization_multiplier = 1.25
-		"YELLOW":
-			neutralization_multiplier = 1.15
+			return minf(
+				pit_lane_rate,
+				1.0 / (lap_duration * _get_neutralization_lap_time_multiplier())
+			)
+	var neutralization_multiplier := _get_neutralization_lap_time_multiplier()
 	lap_duration *= neutralization_multiplier
 	return 1.0 / lap_duration
+
+func _get_neutralization_lap_time_multiplier() -> float:
+	match engine.safety_car_status:
+		"SC":
+			return 1.45
+		"VSC":
+			return 1.25
+		"YELLOW":
+			return 1.15
+	return 1.0
 
 func _get_pit_entry_crossing_progress(
 	previous_progress: float,
@@ -1238,7 +1267,7 @@ func _advance_safety_car_driver_progress() -> void:
 		if bool(driver.get("is_in_pit", false)) \
 		or engine.safety_car_unlapping_drivers.has(str(driver_name)):
 			continue
-		if previous_leader_progress - float(previous_progress[driver_name]) >= 0.5:
+		if previous_leader_progress - float(previous_progress[driver_name]) >= 1.0:
 			engine.safety_car_unlapping_drivers.append(str(driver_name))
 			if not engine.safety_car_target_gaps.has(str(driver_name)):
 				engine.safety_car_target_gaps[str(driver_name)] = randf_range(
@@ -1299,7 +1328,9 @@ func _advance_safety_car_driver_progress() -> void:
 		previous_in_pack = driver_name
 
 	var removed_unlapping: Array[String] = []
-	var cumulative_unlap_gap := 0.0
+	var rejoin_progress := leader_next_progress
+	if not pack_order.is_empty():
+		rejoin_progress = float(next_progress[pack_order[pack_order.size() - 1]])
 	for driver_name in unlapping_names:
 		if not active_by_name.has(driver_name):
 			removed_unlapping.append(str(driver_name))
@@ -1312,18 +1343,21 @@ func _advance_safety_car_driver_progress() -> void:
 			_get_safety_car_target_gap(driver_name)
 		))
 		engine.safety_car_target_gaps[driver_name] = target_gap_seconds
-		cumulative_unlap_gap += target_gap_seconds / lap_duration
+		rejoin_progress -= target_gap_seconds / lap_duration
 		var current_progress := float(previous_progress[driver_name])
-		var normal_progress := current_progress + leader_rate
-		var target_progress := leader_next_progress + cumulative_unlap_gap
-		var driver_next_progress := lerpf(
-			normal_progress,
-			target_progress,
-			convergence_fraction
+		var normal_lap_duration := maxf(
+			1.0,
+			float(engine.safety_car_normal_lap_durations.get(
+				driver_name,
+				lap_duration / RaceEngine.SAFETY_CAR_SPEED_FACTOR
+			))
 		)
+		var normal_progress := current_progress + 1.0 / normal_lap_duration
+		var driver_next_progress := minf(normal_progress, rejoin_progress)
 		next_progress[driver_name] = maxf(current_progress, driver_next_progress)
-		if driver_next_progress >= target_progress - 0.000001:
+		if driver_next_progress >= rejoin_progress - 0.000001:
 			removed_unlapping.append(str(driver_name))
+			rejoin_progress = driver_next_progress
 	for driver_name in removed_unlapping:
 		engine.safety_car_unlapping_drivers.erase(driver_name)
 
@@ -1506,8 +1540,7 @@ func _finish_race_on_leader_crossing(
 				leader_crossing_fraction = crossing_fraction
 		if leader_name.is_empty():
 			return false
-		if engine.current_lap >= engine.total_laps and not engine.pending_red_flag_modal:
-			engine.race_checkered_flag_active = true
+		engine.race_checkered_flag_active = not engine.pending_red_flag_modal
 		engine.current_lap = maxi(engine.current_lap, engine.total_laps)
 		started_checkered_this_tick = true
 		for driver in engine.race_drivers:
@@ -1619,31 +1652,9 @@ func _refresh_race_grid_driver_snapshots(timing_updated: bool = false) -> void:
 	if race_driver_next_crossing_times.is_empty():
 		_initialize_race_grid_driver_snapshots()
 	if timing_updated:
-		var leader_total_time := INF
-		for driver in engine.race_drivers:
-			if str(driver.get("Status", "")) == "Na Pista":
-				leader_total_time = minf(
-					leader_total_time,
-					float(driver.get("TempoTotal", 0.0))
-				)
-		if is_inf(leader_total_time):
-			leader_total_time = 0.0
 		for driver in engine.race_drivers:
 			if str(driver.get("Status", "")) == "Na Pista" \
 			and not bool(driver.get("race_finished", false)):
-				var driver_name := str(driver.get("Nome", ""))
-				var lap_duration := _get_driver_lap_duration(
-					driver,
-					race_lap_duration
-				)
-				var time_gap := float(driver.get("TempoTotal", 0.0)) - leader_total_time
-				var progress := float(engine.current_lap) - time_gap / lap_duration
-				driver["race_progress_total"] = progress
-				driver["progress_acumulado"] = progress
-				driver["completed_laps"] = maxi(
-					int(driver.get("completed_laps", 0)),
-					maxi(0, floori(progress))
-				)
 				driver.erase("red_flag_restart_progress_origin")
 				driver.erase("red_flag_restart_grid_offset")
 			var driver_name := str(driver.get("Nome", ""))

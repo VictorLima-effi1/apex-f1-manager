@@ -30,10 +30,11 @@ var preseason_next_release_at: float = 0.0
 # NOVAS VARIÁVEIS DE P&D / EVOLUÇÃO DOS TESTES DE INVERNO
 # =============================================================
 var total_player_laps_completed: int = 0 # Contador total de voltas do jogador
-var laps_since_last_upgrade: int = 0    # Contador de controle a cada 10 voltas
+var laps_since_last_upgrade: int = 0
 
 # Dicionário que guarda a evolução acumulada de cada equipe no grid
 var team_testing_upgrades: Dictionary = {}
+var team_testing_lap_counts: Dictionary = {}
 
 # Patrocinadores
 var selected_sponsors: Array = [] # Lista de até 3 patrocinadores
@@ -2611,6 +2612,7 @@ func _init_test_grid() -> void:
 	total_player_laps_completed = 0
 	laps_since_last_upgrade = 0
 	team_testing_upgrades.clear()
+	team_testing_lap_counts.clear()
 	
 	# Leitura do peso da equipe do jogador no banco de dados (Padrão: 778.0 kg)
 	var player_team_weight = 778.0
@@ -3472,10 +3474,9 @@ func _simulate_automatic_lap_tick(delta_simulated: float) -> void:
 					laps_since_last_upgrade += 1
 					if laps_since_last_upgrade >= 80:
 						laps_since_last_upgrade -= 80
-						_apply_random_testing_upgrade(team_name)
+					_record_testing_lap(team_name)
 				else:
-					if randf() < 0.15:
-						_apply_random_testing_upgrade(str(item.get("equipe", "")))
+					_record_testing_lap(str(item.get("equipe", "")))
 				
 				item["wear"] = clamp(float(item.get("wear", 100.0)) - wear_rate, 0.0, 100.0)
 				
@@ -3582,6 +3583,15 @@ func _preseason_team_has_driver_on_track(target_team: String) -> bool:
 		if str(item.get("status", "")) in ["Na Pista", "Volta de Saída", "Volta de Entrada"]:
 			return true
 	return false
+
+func _record_testing_lap(target_team_name: String) -> void:
+	if target_team_name.strip_edges().is_empty():
+		return
+	var completed_laps := int(team_testing_lap_counts.get(target_team_name, 0)) + 1
+	if completed_laps >= 80:
+		completed_laps -= 80
+		_apply_random_testing_upgrade(target_team_name)
+	team_testing_lap_counts[target_team_name] = completed_laps
 		
 # Ação acionada quando o tempo de 4 horas se encerra
 func _on_day_session_finished() -> void:

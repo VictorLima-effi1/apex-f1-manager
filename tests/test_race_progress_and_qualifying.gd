@@ -7,6 +7,134 @@ const PreSeasonViewScript = preload("res://views/pre_season_view.gd")
 func suite_name() -> String:
 	return "race_progress_and_qualifying"
 
+func test_practice_outlap_follows_reverse_track_direction() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.track = {
+		"PontoLargada": 0.2,
+		"SaidaBox": 0.1,
+		"SentidoInverso": true
+	}
+	race_engine.quali_phase = "FP1"
+	race_engine.active_quali_drivers = [{
+		"Nome": "Practice Driver",
+		"Equipe": "Ferrari",
+		"manager_controlled": false,
+		"practice_state": "Volta de Saída",
+		"practice_progress": 0.05,
+		"practice_live_lap_duration": 100.0
+	}]
+	var race_view = RaceViewScript.new()
+	race_view.engine = race_engine
+	race_view.track_map_renderer = RaceViewScript.TrackMapRenderer.new()
+	race_view.add_child(race_view.track_map_renderer)
+
+	race_view._update_practice_track_map_positions()
+
+	assert_true(
+		absf(float(race_view.track_map_renderer.car_markers[0]["progress"]) - 0.05) < 0.0001,
+		"Practice out-laps should move from pit exit in the configured reverse direction"
+	)
+	race_view.free()
+
+func test_preseason_upgrade_frequency_is_equal_for_player_and_ai_teams() -> void:
+	var preseason_view = PreSeasonViewScript.new()
+	preseason_view.team_testing_upgrades.clear()
+	preseason_view.team_testing_lap_counts.clear()
+
+	for _lap in range(80):
+		preseason_view._record_testing_lap("Player Team")
+		preseason_view._record_testing_lap("AI Team")
+
+	assert_true(
+		preseason_view.team_testing_upgrades.has("Player Team")
+		and preseason_view.team_testing_upgrades.has("AI Team")
+		and int(preseason_view.team_testing_lap_counts["Player Team"]) == 0
+		and int(preseason_view.team_testing_lap_counts["AI Team"]) == 0,
+		"Each team should receive the same number of upgrades per 80 completed team laps"
+	)
+	preseason_view.free()
+
+func test_lap_timing_refresh_does_not_rewrite_live_race_gaps() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.current_lap = 3
+	race_engine.race_drivers = [
+		{
+			"Nome": "Leader",
+			"Status": "Na Pista",
+			"race_progress_total": 2.8,
+			"TempoTotal": 300.0,
+			"LastLapTime": 100.0
+		},
+		{
+			"Nome": "Follower",
+			"Status": "Na Pista",
+			"race_progress_total": 2.6,
+			"TempoTotal": 305.0,
+			"LastLapTime": 101.0
+		}
+	]
+	var race_view = RaceViewScript.new()
+	race_view.engine = race_engine
+	race_view.race_lap_duration = 100.0
+
+	race_view._refresh_race_grid_driver_snapshots(true)
+
+	assert_true(
+		is_equal_approx(float(race_engine.race_drivers[0]["race_progress_total"]), 2.8)
+		and is_equal_approx(float(race_engine.race_drivers[1]["race_progress_total"]), 2.6),
+		"Official lap timing updates should not reset positions to pre-neutralization gaps"
+	)
+	race_view.free()
+
+func test_safety_car_unlapping_uses_normal_pace_until_rejoining_pack() -> void:
+	var race_engine = RaceEngineScript.new()
+	race_engine.track = {"PontoLargada": 0.0}
+	race_engine.total_laps = 20
+	race_engine.current_lap = 5
+	race_engine.safety_car_status = "SC"
+	race_engine.safety_car_laps_left = 2
+	race_engine.race_drivers = [
+		{
+			"Nome": "Leader",
+			"Status": "Na Pista",
+			"race_progress_total": 5.2,
+			"LastLapTime": 100.0,
+			"normal_lap_time": 100.0
+		},
+		{
+			"Nome": "Lapped Driver",
+			"Status": "Na Pista",
+			"race_progress_total": 4.2,
+			"LastLapTime": 100.0,
+			"normal_lap_time": 100.0
+		},
+		{
+			"Nome": "Unlapped Driver",
+			"Status": "Na Pista",
+			"race_progress_total": 4.6,
+			"LastLapTime": 100.0,
+			"normal_lap_time": 100.0
+		}
+	]
+	var race_view = RaceViewScript.new()
+	race_view.engine = race_engine
+	race_view.race_lap_duration = 100.0
+	race_engine.initialize_safety_car_state()
+	var progress_before := float(race_engine.race_drivers[1]["race_progress_total"])
+
+	race_view._advance_safety_car_driver_progress()
+
+	var progress_delta := float(
+		race_engine.race_drivers[1]["race_progress_total"]
+	) - progress_before
+	assert_true(
+		absf(progress_delta - 0.01) < 0.0001
+		and race_engine.safety_car_unlapping_drivers.has("Lapped Driver")
+		and not race_engine.safety_car_unlapping_drivers.has("Unlapped Driver"),
+		"Lapped cars should move at normal lap pace instead of accelerating to the pack"
+	)
+	race_view.free()
+
 func test_free_practice_sessions_run_for_one_hour_and_advance_to_qualifying() -> void:
 	var race_engine = RaceEngineScript.new()
 	race_engine.track = {
@@ -571,7 +699,6 @@ func test_leader_crossing_finishes_race_without_extra_laps_for_lapped_drivers() 
 	race_view.race_lap_duration = 100.0
 	race_engine.race_drivers[0]["race_progress_total"] = 10.0
 
-	race_engine.current_lap = 10
 	assert_true(
 		not race_view._finish_race_on_leader_crossing({
 			"Leader": 9.9,
@@ -581,6 +708,10 @@ func test_leader_crossing_finishes_race_without_extra_laps_for_lapped_drivers() 
 		"Leader crossing should start the checkered flag without ending the race"
 	)
 	assert_true(not race_engine.is_finished(), "Other cars must finish at their own crossings")
+	assert_true(
+		race_engine.race_checkered_flag_active,
+		"The checkered flag should begin when the leader completes the race distance"
+	)
 	assert_true(
 		str(race_engine.race_drivers[0]["Status"]) == "Finalizou",
 		"Leader should be finished at its own crossing"
