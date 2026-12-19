@@ -402,6 +402,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			return
 
+		if (key_event.keycode in [KEY_1, KEY_2] \
+		or key_event.physical_keycode in [KEY_1, KEY_2]) \
+		and is_instance_valid(current_view_node) \
+		and current_view_node.has_method("handle_keyboard_shortcut") \
+		and current_view_node.call("handle_keyboard_shortcut", key_event):
+			get_viewport().set_input_as_handled()
+			return
+
 		if key_event.ctrl_pressed and key_event.keycode == KEY_S:
 			_on_save_game_pressed()
 			get_viewport().set_input_as_handled()

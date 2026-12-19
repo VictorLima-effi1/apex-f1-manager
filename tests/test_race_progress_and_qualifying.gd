@@ -889,6 +889,15 @@ func test_red_flag_restart_aligns_active_drivers_on_the_start_line() -> void:
 			"tire_compound": "Hard",
 			"used_compounds": ["Hard"],
 			"pit_stops": 1
+		},
+		{
+			"Nome": "Lapped",
+			"Status": "Na Pista",
+			"race_progress_total": 3.4,
+			"TempoTotal": 130.0,
+			"tire_compound": "Hard",
+			"used_compounds": ["Hard"],
+			"pit_stops": 1
 		}
 	]
 
@@ -899,9 +908,13 @@ func test_red_flag_restart_aligns_active_drivers_on_the_start_line() -> void:
 	var race_view = RaceViewScript.new()
 	race_view.engine = race_engine
 	assert_true(
-		absf(leader_progress - 4.8) < 0.0001
-		and absf(chaser_progress - 4.4) < 0.0001,
-		"Restarting should preserve completed distance and lapped-car order"
+		absf(leader_progress - 5.0) < 0.0001
+		and absf(chaser_progress - (5.0 - 0.2 / 100.0)) < 0.0001
+		and absf(float(race_engine.race_drivers[2]["race_progress_total"]) - (4.0 - 0.4 / 100.0)) < 0.0001
+		and is_equal_approx(float(race_engine.race_drivers[0]["race_gap_seconds"]), 0.0)
+		and is_equal_approx(float(race_engine.race_drivers[1]["race_gap_seconds"]), 0.2)
+		and is_equal_approx(float(race_engine.race_drivers[2]["race_gap_seconds"]), 100.4),
+		"Restarting should reset progress and timing gaps to the restart grid"
 	)
 	assert_true(
 		absf(
@@ -939,6 +952,45 @@ func test_race_gap_closes_when_the_trailing_driver_is_faster() -> void:
 		updated_gap < initial_gap and updated_gap < 0.0
 		and absf(updated_gap + 0.09) < 0.01,
 		"A 0.157s faster lap should turn a 0.067s deficit into a 0.09s lead"
+	)
+
+func test_race_lap_timing_and_gap_apply_when_each_driver_crosses() -> void:
+	var race_engine = RaceEngineScript.new()
+	var leader := {
+		"Nome": "Leader",
+		"Status": "Na Pista",
+		"race_progress_total": 1.0,
+		"race_gap_seconds": 0.0,
+		"race_timing_laps_applied": 0,
+		"race_last_lap_time": 999.0,
+		"LastLapTime": 90.0
+	}
+	var trailing := {
+		"Nome": "Trailing",
+		"Status": "Na Pista",
+		"race_progress_total": 0.99,
+		"race_gap_seconds": 2.0,
+		"race_timing_laps_applied": 0,
+		"race_last_lap_time": 999.0,
+		"LastLapTime": 92.0
+	}
+	race_engine.race_drivers = [leader, trailing]
+	var race_view = RaceViewScript.new()
+	race_view.engine = race_engine
+	race_view._queue_race_lap_timings(1, "Leader")
+	race_view._apply_completed_race_lap_timings()
+
+	assert_true(
+		is_equal_approx(float(trailing["race_gap_seconds"]), 2.0)
+		and is_equal_approx(float(trailing["race_last_lap_time"]), 999.0),
+		"Lap results must remain pending until the individual driver crosses the line"
+	)
+	trailing["race_progress_total"] = 1.0
+	race_view._apply_completed_race_lap_timings()
+	assert_true(
+		is_equal_approx(float(trailing["race_gap_seconds"]), 4.0)
+		and is_equal_approx(float(trailing["race_last_lap_time"]), 92.0),
+		"The driver's gap should accumulate its lap-time delta at its own crossing"
 	)
 
 func test_normal_race_pace_restores_after_vsc() -> void:

@@ -1397,13 +1397,6 @@ func process_lap() -> Dictionary:
 			return {"finished": false, "awaiting_manager_pit": true}
 		manager_tire_rule_warning_logged = false
 
-	var starting_positions: Dictionary = {}
-	var starting_position := 0
-	for driver in race_drivers:
-		if str(driver.get("Status", "")) == "Na Pista":
-			starting_positions[str(driver.get("Nome", ""))] = starting_position
-			starting_position += 1
-
 	current_lap += 1
 	var lap_events: Array = []
 	var lap_pit_events: Array = []
@@ -1678,28 +1671,6 @@ func process_lap() -> Dictionary:
 			lap_events.append(_tr("RACE_EVENT_RED") % incident_sector)
 
 	_sort_race_drivers()
-
-	if safety_car_status == "SC":
-		var active_order: Array = []
-		var retired_order: Array = []
-		for driver in race_drivers:
-			if str(driver.get("Status", "")) == "Na Pista":
-				active_order.append(driver)
-			else:
-				retired_order.append(driver)
-
-		for driver in active_order.duplicate():
-			if not bool(driver.get("is_in_pit", false)):
-				continue
-			var driver_name := str(driver.get("Nome", ""))
-			var old_position := int(starting_positions.get(driver_name, active_order.find(driver)))
-			var current_position := active_order.find(driver)
-			var minimum_position := mini(old_position + 1, active_order.size() - 1)
-			if current_position < minimum_position:
-				active_order.erase(driver)
-				active_order.insert(minimum_position, driver)
-
-		race_drivers = active_order + retired_order
 
 	if flag_at_lap_start in ["VSC", "YELLOW"] and safety_car_status == flag_at_lap_start:
 		safety_car_laps_left -= 1
@@ -2315,24 +2286,54 @@ func resolve_red_flag_restart() -> bool:
 		return float(a.get("race_progress_total", 0.0)) \
 			> float(b.get("race_progress_total", 0.0))
 	)
+	var restart_progress := float(current_lap)
+	var leader_completed_laps := maxi(0, floori(restart_progress))
+	var leader_lap_duration := _get_base_track_lap_time()
+	if not active_drivers.is_empty():
+		leader_completed_laps = maxi(
+			0,
+			floori(float(active_drivers[0].get("race_progress_total", 0.0)))
+		)
+		leader_lap_duration = _get_driver_lap_duration_for_map(
+			active_drivers[0],
+			leader_lap_duration
+		)
+		restart_progress = maxf(
+			restart_progress,
+			float(floori(float(active_drivers[0].get("race_progress_total", 0.0))))
+		)
 	for index in range(active_drivers.size()):
 		var driver: Dictionary = active_drivers[index]
-		var driver_progress := float(driver.get("race_progress_total", 0.0))
+		var previous_progress := float(driver.get("race_progress_total", 0.0))
 		var driver_lap_duration := _get_driver_lap_duration_for_map(
 			driver,
 			_get_base_track_lap_time()
 		)
-		driver["red_flag_restart_progress_origin"] = driver_progress
-		driver["red_flag_restart_grid_offset"] = \
-			-float(index) * STARTING_GRID_GAP_SECONDS / driver_lap_duration
+		var restart_gap := float(index) * STARTING_GRID_GAP_SECONDS
+		var laps_behind := maxi(
+			0,
+			leader_completed_laps - maxi(0, floori(previous_progress))
+		)
+		var restart_driver_progress := restart_progress - laps_behind \
+			- restart_gap / driver_lap_duration
+		driver["race_progress_total"] = restart_driver_progress
+		driver["progress_acumulado"] = restart_driver_progress
+		driver["completed_laps"] = maxi(0, floori(restart_driver_progress))
+		driver["race_gap_seconds"] = laps_behind * leader_lap_duration + restart_gap
+		driver["race_lap_duration_current"] = driver_lap_duration
+		driver["race_timing_laps_applied"] = maxi(0, floori(restart_driver_progress))
+		driver["race_pending_lap_times"] = []
 		driver["race_finished"] = false
 		driver["finish_time"] = 0.0
-		driver["race_finish_progress"] = driver_progress
+		driver["race_finish_progress"] = restart_driver_progress
 		driver["is_in_pit"] = false
 		driver["map_pit_lap"] = -1
 		driver["map_pit_started_at"] = -1.0
 		driver["map_pit_lap_duration"] = 0.0
 		driver["map_pit_stop_duration"] = 0.0
+		driver["map_pit_entry_progress"] = -1.0
+		driver.erase("red_flag_restart_progress_origin")
+		driver.erase("red_flag_restart_grid_offset")
 		driver["TempoTotal"] = float(index) * 0.200
 
 	race_logs.append(_tr("RACE_LOG_RESTART") % current_lap)

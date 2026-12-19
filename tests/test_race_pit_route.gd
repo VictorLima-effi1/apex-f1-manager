@@ -82,7 +82,8 @@ func test_pit_lane_progress_matches_the_map_route() -> void:
 		"map_pit_started_at": 100.0,
 		"map_pit_stop_duration": 10.0,
 		"map_pit_lap_duration": 110.0,
-		"map_pit_normal_lap_duration": 100.0
+		"map_pit_normal_lap_duration": 100.0,
+		"race_lap_duration_current": 90.0
 	}
 
 	var route: Dictionary = race_view._get_driver_map_pit_route(
@@ -112,6 +113,29 @@ func test_pit_lane_progress_matches_the_map_route() -> void:
 	assert_true(
 		absf(fposmod(one_second_after_exit - exit_position, 1.0) - 1.0 / 145.0) < 0.0001,
 		"Map progress after a pit stop should use the current SC pace"
+	)
+	var progress_before_neutralization_ends := race_view._get_driver_map_pit_progress(
+		route,
+		5.0
+	)
+	race_engine.safety_car_status = "NONE"
+	var green_rate := race_view._get_driver_progress_rate(driver)
+	var adjusted_elapsed := race_engine.race_elapsed_time \
+		- float(driver["map_pit_started_at"])
+	var progress_after_neutralization_ends := race_view._get_driver_map_pit_progress(
+		route,
+		adjusted_elapsed
+	)
+	assert_true(
+		is_equal_approx(float(route["stop_duration"]), 30.0)
+		and absf(progress_after_neutralization_ends - progress_before_neutralization_ends) < 0.0001
+		and absf(green_rate - 0.01) < 0.0001,
+		"Ending the SC should restore pit-lane pace without teleporting the car"
+	)
+	race_engine.race_elapsed_time = 200.0
+	assert_true(
+		absf(race_view._get_driver_progress_rate(driver) - 1.0 / 90.0) < 0.0001,
+		"After leaving the pit lane, the car should resume its current normal lap pace"
 	)
 	race_view.free()
 

@@ -135,6 +135,81 @@ func _ready() -> void:
 	_build_ui_container()
 	_render_current_step()
 
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or event.echo:
+		return
+	if handle_keyboard_shortcut(event):
+		get_viewport().set_input_as_handled()
+
+func handle_keyboard_shortcut(event: InputEventKey) -> bool:
+	if get_tree().paused \
+	or (is_instance_valid(active_modal_window) and active_modal_window.visible):
+		return false
+	var focused_control := get_viewport().gui_get_focus_owner()
+	if focused_control is LineEdit or focused_control is TextEdit:
+		return false
+	var shortcut_keycode := event.keycode \
+		if event.keycode != 0 else event.physical_keycode
+
+	if current_step == -1:
+		if shortcut_keycode == KEY_1:
+			var create_button := main_card.find_child("BtnCreateNewTeam", true, false) as Button
+			if is_instance_valid(create_button):
+				create_button.pressed.emit()
+				return true
+		elif shortcut_keycode == KEY_2:
+			var existing_button := main_card.find_child("BtnSelectExistingTeam", true, false) as Button
+			if is_instance_valid(existing_button):
+				existing_button.pressed.emit()
+				return true
+		return false
+
+	if current_step != 3 or session_time_left <= 0.0:
+		return false
+
+	if event.keycode == KEY_KP_ADD \
+	or (event.physical_keycode == KEY_EQUAL and event.shift_pressed):
+		_change_preseason_speed(1)
+		return true
+	if event.keycode == KEY_KP_SUBTRACT or event.physical_keycode == KEY_MINUS:
+		_change_preseason_speed(-1)
+		return true
+
+	match shortcut_keycode:
+		KEY_SPACE:
+			is_time_paused = not is_time_paused
+			_refresh_preseason_speed_controls()
+			return true
+		KEY_N:
+			return _press_preseason_driver_action(0)
+		KEY_M:
+			return _press_preseason_driver_action(1)
+	return false
+
+func _change_preseason_speed(direction: int) -> void:
+	var speeds: Array[float] = [1.0, 5.0, 10.0, 50.0]
+	var speed_index := speeds.find(time_speed)
+	speed_index = clampi(speed_index + direction, 0, speeds.size() - 1)
+	time_speed = speeds[speed_index]
+	is_time_paused = false
+	_refresh_preseason_speed_controls()
+
+func _refresh_preseason_speed_controls() -> void:
+	var controls := main_card.find_child("PreseasonSpeedControls", true, false) as Control
+	if is_instance_valid(controls):
+		_update_speed_buttons_ui(controls)
+
+func _press_preseason_driver_action(driver_index: int) -> bool:
+	var action_button := main_card.find_child(
+		"BtnPreseasonDriverAction%d" % driver_index,
+		true,
+		false
+	) as Button
+	if not is_instance_valid(action_button) or action_button.disabled:
+		return false
+	action_button.pressed.emit()
+	return true
+
 func _build_ui_container() -> void:
 	for c in get_children():
 		c.queue_free()
@@ -241,6 +316,7 @@ func _build_mode_selection_menu() -> void:
 	nv1.add_child(l_d1)
 	
 	var btn_start = Button.new()
+	btn_start.name = "BtnCreateNewTeam"
 	btn_start.text = Database.tr_text("MANAGER_JOURNEY_START")
 	btn_start.custom_minimum_size.y = 50
 	btn_start.add_theme_font_size_override("font_size", 18)
@@ -305,6 +381,7 @@ func _build_mode_selection_menu() -> void:
 	nv2.add_child(l_d2)
 	
 	var btn_exist = Button.new()
+	btn_exist.name = "BtnSelectExistingTeam"
 	btn_exist.text = Database.tr_text("MANAGER_JOURNEY_CHOOSE")
 	btn_exist.custom_minimum_size.y = 50
 	btn_exist.add_theme_font_size_override("font_size", 18)
@@ -2395,6 +2472,7 @@ func _build_winter_testing_step() -> void:
 	
 	# CONTROLES DE VELOCIDADE (PAUSA, 1x, 5x, 10x, 50x)
 	var controls_hbox = HBoxContainer.new()
+	controls_hbox.name = "PreseasonSpeedControls"
 	controls_hbox.add_theme_constant_override("separation", 6)
 	
 	var btn_pause = Button.new()
@@ -2803,6 +2881,7 @@ func _rebuild_driver_control_boxes() -> void:
 		
 		# 3. BOTÃO DE AÇÃO (MANDAR À PISTA / RECOLHER)
 		var btn_act = Button.new()
+		btn_act.name = "BtnPreseasonDriverAction%d" % idx
 		btn_act.text = _get_preseason_driver_action_label(player_item)
 		btn_act.custom_minimum_size.x = 130
 		btn_act.add_theme_font_size_override("font_size", 12)
