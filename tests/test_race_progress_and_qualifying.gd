@@ -86,6 +86,94 @@ func test_lap_timing_refresh_does_not_rewrite_live_race_gaps() -> void:
 	)
 	race_view.free()
 
+func test_team_order_yields_to_selected_teammate_without_driver_attributes() -> void:
+	var race_engine = RaceEngineScript.new()
+	var defender := {
+		"Nome": "Team Leader",
+		"Equipe": "Ferrari",
+		"Status": "Na Pista",
+		"TempoTotal": 100.0,
+		"LastLapTime": 100.0,
+		"normal_lap_time": 100.0,
+		"race_lap_duration_current": 100.0,
+		"race_progress_total": 1.5,
+		"Defesa": 99
+	}
+	var attacker := {
+		"Nome": "Second Driver",
+		"Equipe": "Ferrari",
+		"Status": "Na Pista",
+		"TempoTotal": 99.95,
+		"LastLapTime": 100.0,
+		"normal_lap_time": 100.0,
+		"race_lap_duration_current": 100.0,
+		"race_progress_total": 1.499,
+		"Ultrapassagem": 0,
+		"manager_controlled": true
+	}
+	race_engine.race_drivers = [defender, attacker]
+
+	assert_true(
+		race_engine.set_team_order_driver("Second Driver"),
+		"Team orders should accept a manager-controlled driver"
+	)
+	race_engine._process_wheel_to_wheel_battles()
+	assert_true(
+		is_equal_approx(float(defender["TempoTotal"]), 100.2)
+		and is_equal_approx(float(defender["LastLapTime"]), 100.2)
+		and is_equal_approx(float(defender["normal_lap_time"]), 100.2)
+		and is_equal_approx(float(defender["race_lap_duration_current"]), 100.2)
+		and float(attacker["race_progress_total"]) > float(defender["race_progress_total"])
+		and is_equal_approx(
+			float(attacker["progress_acumulado"]),
+			float(attacker["race_progress_total"])
+		)
+		and float(attacker["TempoTotal"]) < float(defender["TempoTotal"]),
+		"The teammate should yield by 0.2 seconds and let the selected driver pass on track"
+	)
+
+	var restored_engine = RaceEngineScript.new()
+	restored_engine.restore_state(race_engine.serialize_state())
+	assert_true(
+		restored_engine.team_order_driver_name == "Second Driver",
+		"Team-order selection should survive saving and restoring a race"
+	)
+
+	assert_true(
+		race_engine.set_team_order_driver(""),
+		"Neutral should clear the active team order"
+	)
+	defender["TempoTotal"] = 100.0
+	defender["LastLapTime"] = 100.0
+	defender["normal_lap_time"] = 100.0
+	defender["race_lap_duration_current"] = 100.0
+	attacker["TempoTotal"] = 100.1
+	race_engine._process_wheel_to_wheel_battles()
+	assert_true(
+		is_equal_approx(float(defender["TempoTotal"]), 100.0)
+		and is_equal_approx(float(defender["LastLapTime"]), 100.0)
+		and is_equal_approx(float(defender["normal_lap_time"]), 100.0)
+		and is_equal_approx(float(defender["race_lap_duration_current"]), 100.0),
+		"Neutral should leave the default overtake logic in control"
+	)
+
+	race_engine.set_team_order_driver("Second Driver")
+	var interloper := {
+		"Nome": "Other Team Driver",
+		"Equipe": "McLaren",
+		"Status": "Na Pista",
+		"TempoTotal": 100.05
+	}
+	defender["TempoTotal"] = 100.0
+	attacker["TempoTotal"] = 100.1
+	race_engine.race_drivers = [defender, attacker, interloper]
+	race_engine._process_wheel_to_wheel_battles()
+	assert_true(
+		is_equal_approx(float(defender["TempoTotal"]), 100.0)
+		and is_equal_approx(float(defender["LastLapTime"]), 100.0),
+		"Team orders should not apply when another car is between the teammates"
+	)
+
 func test_safety_car_unlapping_uses_normal_pace_until_rejoining_pack() -> void:
 	var race_engine = RaceEngineScript.new()
 	race_engine.track = {"PontoLargada": 0.0}
@@ -492,12 +580,14 @@ func test_live_gap_uses_continuous_accumulated_progress() -> void:
 		"Nome": "Leader",
 		"Status": "Na Pista",
 		"race_progress_total": 1.25,
+		"race_gap_seconds": 0.0,
 		"LastLapTime": 100.0
 	}
 	var follower := {
 		"Nome": "Follower",
 		"Status": "Na Pista",
 		"race_progress_total": 1.24,
+		"race_gap_seconds": -5.396,
 		"LastLapTime": 100.0
 	}
 	race_view.race_grid_driver_snapshots["Leader"] = leader.duplicate(true)

@@ -1127,8 +1127,6 @@ func _get_driver_lap_duration(driver: Dictionary, fallback: float) -> float:
 	return maxf(1.0, duration)
 
 func _get_driver_live_gap(driver: Dictionary, leader: Dictionary) -> float:
-	if driver.has("race_gap_seconds"):
-		return float(driver["race_gap_seconds"])
 	var progress_gap := _get_driver_live_progress(leader) - _get_driver_live_progress(driver)
 	return progress_gap * _get_driver_lap_duration(leader, race_lap_duration)
 
@@ -1946,12 +1944,19 @@ func _build_manager_qualifying_controls(parent_container: Control) -> void:
 		return
 	parent_container.visible = true
 	var race_session := engine != null and engine.is_quali_done()
+	var team_orders_available := parent_container == manager_panel_container \
+		and race_session and not engine.is_finished()
 	parent_container.set_meta("manager_race_session", race_session)
 	parent_container.set_meta("manager_pre_race_session", race_session and engine.current_lap == 0)
+	parent_container.set_meta("manager_team_orders_available", team_orders_available)
 	
 	for child in parent_container.get_children():
 		parent_container.remove_child(child)
 		child.queue_free()
+	if parent_container == manager_panel_container:
+		var old_team_orders_menu := find_child("TeamOrdersMenu", true, false)
+		if is_instance_valid(old_team_orders_menu):
+			old_team_orders_menu.queue_free()
 	var user_drivers = _get_user_drivers()
 	if user_drivers.is_empty():
 		return
@@ -1976,11 +1981,99 @@ func _build_manager_qualifying_controls(parent_container: Control) -> void:
 	var vbox_main = VBoxContainer.new()
 	vbox_main.add_theme_constant_override("separation", 12)
 	
+	var title_row := HBoxContainer.new()
+	title_row.add_theme_constant_override("separation", 8)
 	var lbl_title = Label.new()
 	lbl_title.text = Database.tr_text("RACE_TEAM_STRATEGY")
 	lbl_title.add_theme_font_size_override("font_size", 14)
 	lbl_title.add_theme_color_override("font_color", Color("#38bdf8"))
-	vbox_main.add_child(lbl_title)
+	lbl_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_row.add_child(lbl_title)
+
+	var show_team_orders := team_orders_available
+	if show_team_orders:
+		var orders_toggle := Button.new()
+		orders_toggle.name = "BtnTeamOrdersToggle"
+		orders_toggle.text = Database.tr_text("RACE_TEAM_ORDERS") + "  ▼"
+		orders_toggle.custom_minimum_size = Vector2(138, 28)
+		orders_toggle.add_theme_font_size_override("font_size", 10)
+		orders_toggle.add_theme_color_override("font_color", Color("#f8fafc"))
+		var toggle_style := StyleBoxFlat.new()
+		toggle_style.bg_color = Color("#0f172a")
+		toggle_style.border_color = _get_manager_team_color()
+		toggle_style.set_border_width_all(2)
+		toggle_style.set_corner_radius_all(7)
+		orders_toggle.add_theme_stylebox_override("normal", toggle_style)
+		var toggle_hover := toggle_style.duplicate()
+		toggle_hover.bg_color = Color("#1e293b")
+		orders_toggle.add_theme_stylebox_override("hover", toggle_hover)
+		title_row.add_child(orders_toggle)
+
+		var orders_panel := PanelContainer.new()
+		orders_panel.name = "TeamOrdersMenu"
+		orders_panel.custom_minimum_size = Vector2(160, 120)
+		orders_panel.visible = false
+		orders_panel.z_index = 100
+		orders_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+		var orders_style := StyleBoxFlat.new()
+		orders_style.bg_color = Color("#0f172a")
+		orders_style.border_color = _get_manager_team_color()
+		orders_style.set_border_width_all(2)
+		orders_style.set_corner_radius_all(8)
+		orders_panel.add_theme_stylebox_override("panel", orders_style)
+
+		var orders_options := VBoxContainer.new()
+		orders_options.add_theme_constant_override("separation", 3)
+		var orders_group := ButtonGroup.new()
+		var team_order_names: Array[String] = []
+		for team_driver in user_drivers:
+			team_order_names.append(str(team_driver.get(
+				"Nome",
+				team_driver.get("nome", "")
+			)))
+		var selected_order := engine.team_order_driver_name
+		var order_choices: Array[String] = []
+		if not team_order_names.is_empty():
+			order_choices.append(team_order_names[0])
+		order_choices.append("")
+		if team_order_names.size() > 1:
+			order_choices.append(team_order_names[1])
+		for order_name in order_choices:
+			var order_button := Button.new()
+			order_button.text = Database.tr_text("RACE_TEAM_ORDERS_NEUTRAL") \
+				if order_name.is_empty() else order_name
+			order_button.custom_minimum_size.y = 25
+			order_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			order_button.alignment = HORIZONTAL_ALIGNMENT_CENTER
+			order_button.toggle_mode = true
+			order_button.button_group = orders_group
+			order_button.set_pressed_no_signal(order_name == selected_order)
+			order_button.add_theme_font_size_override("font_size", 10)
+			order_button.add_theme_color_override("font_color", Color("#f8fafc"))
+			var order_style := StyleBoxFlat.new()
+			order_style.bg_color = Color("#1e293b")
+			order_style.set_corner_radius_all(3)
+			order_button.add_theme_stylebox_override("normal", order_style)
+			var order_hover := order_style.duplicate()
+			order_hover.bg_color = Color("#334155")
+			order_button.add_theme_stylebox_override("hover", order_hover)
+			var order_pressed := order_style.duplicate()
+			order_pressed.bg_color = _get_manager_team_color().darkened(0.35)
+			order_pressed.border_color = _get_manager_team_color()
+			order_pressed.set_border_width_all(1)
+			order_button.add_theme_stylebox_override("pressed", order_pressed)
+			order_button.pressed.connect(
+				_set_team_order.bind(order_name, orders_panel, orders_toggle)
+			)
+			orders_options.add_child(order_button)
+		orders_panel.add_child(orders_options)
+		add_child(orders_panel)
+		orders_toggle.pressed.connect(func():
+			_toggle_team_orders_menu(orders_panel, orders_toggle)
+		)
+		vbox_main.add_child(title_row)
+	else:
+		vbox_main.add_child(title_row)
 	vbox_main.add_child(HSeparator.new())
 	
 	for i in range(min(2, user_drivers.size())):
@@ -1991,6 +2084,54 @@ func _build_manager_qualifying_controls(parent_container: Control) -> void:
 	margin.add_child(vbox_main)
 	manager_panel.add_child(margin)
 	parent_container.add_child(manager_panel)
+
+func _toggle_team_orders_menu(
+	menu_panel: Control,
+	toggle_button: Button
+) -> void:
+	var opening := not menu_panel.visible
+	if not opening:
+		var close_tween := create_tween()
+		close_tween.set_parallel(true)
+		close_tween.tween_property(menu_panel, "modulate:a", 0.0, 0.12)
+		close_tween.tween_property(menu_panel, "scale:y", 0.92, 0.12)
+		close_tween.finished.connect(func():
+			if is_instance_valid(menu_panel):
+				menu_panel.visible = false
+		)
+	else:
+		var menu_size := menu_panel.get_combined_minimum_size()
+		menu_panel.size = menu_size
+		var button_position: Vector2 = toggle_button.global_position - global_position
+		var popup_position := Vector2(
+			button_position.x + toggle_button.size.x - menu_size.x,
+			button_position.y - menu_size.y
+		)
+		if popup_position.y < 0.0:
+			popup_position.y = button_position.y + toggle_button.size.y
+		popup_position.x = clampf(popup_position.x, 0.0, maxf(0.0, size.x - menu_size.x))
+		popup_position.y = clampf(popup_position.y, 0.0, maxf(0.0, size.y - menu_size.y))
+		menu_panel.position = popup_position
+		menu_panel.visible = true
+		menu_panel.pivot_offset = Vector2(menu_panel.size.x, menu_panel.size.y)
+		menu_panel.modulate.a = 0.0
+		menu_panel.scale = Vector2(1.0, 0.92)
+		var open_tween := create_tween()
+		open_tween.set_parallel(true)
+		open_tween.tween_property(menu_panel, "modulate:a", 1.0, 0.16)
+		open_tween.tween_property(menu_panel, "scale:y", 1.0, 0.16)
+	toggle_button.text = Database.tr_text("RACE_TEAM_ORDERS") \
+		+ ("  ▲" if opening else "  ▼")
+
+func _set_team_order(
+	driver_name: String,
+	menu_panel: Control,
+	toggle_button: Button
+) -> void:
+	if engine == null or not engine.set_team_order_driver(driver_name):
+		push_warning("Could not set team order for driver: %s" % driver_name)
+		return
+	_toggle_team_orders_menu(menu_panel, toggle_button)
 
 func _create_single_driver_quali_card(driver_index: int, driver_data: Dictionary) -> Control:
 	var card = PanelContainer.new()
@@ -3032,13 +3173,17 @@ func _update_ui() -> void:
 	if is_mgr:
 		var race_session := engine.is_quali_done()
 		var pre_race_session := race_session and engine.current_lap == 0
+		var team_orders_available := is_instance_valid(manager_panel_container) \
+			and race_session and not engine.is_finished()
 		for panel in [manager_panel_container]:
 			if not is_instance_valid(panel):
 				continue
 			var panel_matches_session: bool = panel.has_meta("manager_race_session") \
 			and panel.get_meta("manager_race_session") == race_session \
 			and panel.get_meta("manager_pre_race_session") == pre_race_session \
-			and panel.get_meta("manager_practice_session") == engine.is_practice_session()
+			and panel.get_meta("manager_practice_session") == engine.is_practice_session() \
+			and panel.has_meta("manager_team_orders_available") \
+			and panel.get_meta("manager_team_orders_available") == team_orders_available
 			if panel.get_child_count() == 0 \
 			or not panel_matches_session:
 				_build_manager_qualifying_controls(panel)

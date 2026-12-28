@@ -24,6 +24,7 @@ var race_checkered_flag_active: bool = false
 var race_elapsed_time: float = 0.0
 var team_pit_entry_times: Dictionary = {}
 var team_pit_entry_progress: Dictionary = {}
+var team_order_driver_name: String = ""
 
 # --- EVOLUÇÃO DA PISTA (EMBORRACHAMENTO) ---
 var track_grip: float = 0.0 
@@ -93,6 +94,7 @@ func serialize_state() -> Dictionary:
 		"is_race_finished": is_race_finished,
 		"race_checkered_flag_active": race_checkered_flag_active,
 		"race_elapsed_time": race_elapsed_time,
+		"team_order_driver_name": team_order_driver_name,
 		"track_grip": track_grip,
 		"quali_total_elapsed_time": quali_total_elapsed_time,
 		"track_condition_time_accumulator": track_condition_time_accumulator,
@@ -150,6 +152,7 @@ func restore_state(state: Dictionary) -> void:
 	is_race_finished = bool(state.get("is_race_finished", false))
 	race_checkered_flag_active = bool(state.get("race_checkered_flag_active", false))
 	race_elapsed_time = float(state.get("race_elapsed_time", 0.0))
+	team_order_driver_name = str(state.get("team_order_driver_name", ""))
 	track_grip = float(state.get("track_grip", 0.0))
 	quali_total_elapsed_time = float(state.get("quali_total_elapsed_time", 0.0))
 	track_condition_time_accumulator = float(state.get("track_condition_time_accumulator", 0.0))
@@ -372,6 +375,7 @@ func setup_race(selected_track: Dictionary) -> void:
 	is_race_running = false
 	is_race_finished = false
 	race_elapsed_time = 0.0
+	team_order_driver_name = ""
 	team_pit_entry_times.clear()
 	team_pit_entry_progress.clear()
 	quali_phase = "FP1"
@@ -1912,14 +1916,77 @@ func _process_wheel_to_wheel_battles() -> void:
 			
 	if active_drivers.size() < 2:
 		return
+
+	var has_live_progress := true
+	for driver in active_drivers:
+		if not driver.has("race_progress_total"):
+			has_live_progress = false
+			break
+	if has_live_progress:
+		active_drivers.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+			var progress_a := float(a.get("race_progress_total", 0.0))
+			var progress_b := float(b.get("race_progress_total", 0.0))
+			if not is_equal_approx(progress_a, progress_b):
+				return progress_a > progress_b
+			return float(a.get("TempoTotal", 0.0)) \
+				< float(b.get("TempoTotal", 0.0))
+		)
+	else:
+		active_drivers.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+			return float(a.get("TempoTotal", 0.0)) < float(b.get("TempoTotal", 0.0))
+		)
 		
 	for i in range(1, active_drivers.size()):
 		var attacker = active_drivers[i]
 		var defender = active_drivers[i - 1]
 		
 		var gap = float(attacker.get("TempoTotal", 0.0)) - float(defender.get("TempoTotal", 0.0))
+		var has_pair_live_progress: bool = attacker.has("race_progress_total") \
+			and defender.has("race_progress_total")
+		var live_gap_seconds: float = gap
+		var attacker_lap_duration: float = _get_driver_lap_duration_for_map(
+			attacker,
+			_get_base_track_lap_time()
+		)
+		if has_pair_live_progress:
+			live_gap_seconds = maxf(
+				0.0,
+				float(defender["race_progress_total"])
+					- float(attacker["race_progress_total"])
+			) * attacker_lap_duration
 		
-		if gap > 0.0 and gap <= 0.3:
+		var same_team := str(attacker.get("Equipe", "")).strip_edges().to_lower() \
+			== str(defender.get("Equipe", "")).strip_edges().to_lower()
+		var team_order_yield: bool = str(attacker.get("Nome", "")) == team_order_driver_name \
+			and same_team and live_gap_seconds < 0.2 \
+			and (has_pair_live_progress or gap >= 0.0)
+		if team_order_yield:
+			defender["TempoTotal"] = float(defender.get("TempoTotal", 0.0)) + 0.2
+			defender["LastLapTime"] = float(defender.get("LastLapTime", 0.0)) + 0.2
+			var normal_lap_time := float(defender.get("normal_lap_time", 0.0))
+			if normal_lap_time > 0.0 and normal_lap_time < 900.0:
+				defender["normal_lap_time"] = normal_lap_time + 0.2
+			var current_lap_duration := float(
+				defender.get("race_lap_duration_current", 0.0)
+			)
+			if current_lap_duration > 0.0 and current_lap_duration < 900.0:
+				defender["race_lap_duration_current"] = current_lap_duration + 0.2
+
+			if attacker.has("race_progress_total") \
+			and defender.has("race_progress_total"):
+				var attacker_progress := float(attacker["race_progress_total"])
+				var defender_progress := float(defender["race_progress_total"])
+				var pass_margin_seconds := maxf(0.01, 0.2 - live_gap_seconds)
+				var passing_progress := defender_progress \
+					+ pass_margin_seconds / attacker_lap_duration
+				if passing_progress > attacker_progress:
+					attacker["race_progress_total"] = passing_progress
+					attacker["progress_acumulado"] = passing_progress
+					attacker["completed_laps"] = maxi(
+						int(attacker.get("completed_laps", 0)),
+						maxi(0, floori(passing_progress))
+					)
+		elif gap > 0.0 and gap <= 0.3:
 			var ovt_skill = _get_effective_driver_skill(attacker, "Ultrapassagem")
 			var def_skill = _get_effective_driver_skill(defender, "Defesa")
 			
@@ -1929,6 +1996,17 @@ func _process_wheel_to_wheel_battles() -> void:
 			if randf() < success_rate:
 				var swap_time = float(defender["TempoTotal"]) - 0.05
 				attacker["TempoTotal"] = swap_time
+
+func set_team_order_driver(driver_name: String) -> bool:
+	if driver_name.is_empty():
+		team_order_driver_name = ""
+		return true
+	for driver in race_drivers:
+		if str(driver.get("Nome", "")) == driver_name \
+		and bool(driver.get("manager_controlled", false)):
+			team_order_driver_name = driver_name
+			return true
+	return false
 				
 
 # Processa o ciclo de voltas e avanço de cada piloto na qualificação
