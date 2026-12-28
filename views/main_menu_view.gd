@@ -24,6 +24,21 @@ func _ready() -> void:
 	_apply_saved_settings()
 	build_ui()
 	_animate_menu_entrance()
+	_add_splash_text_to_menu()
+	_set_splash_visible(true)
+
+func _set_splash_visible(is_visible: bool) -> void:
+	if not is_instance_valid(splash_label):
+		return
+
+	splash_label.visible = is_visible
+
+	# Pausa ou retoma o Tween para não gastar processamento escondido
+	if is_instance_valid(splash_pulse_tween):
+		if is_visible:
+			splash_pulse_tween.play()
+		else:
+			splash_pulse_tween.pause()
 
 func _apply_saved_settings() -> void:
 	var window = get_window()
@@ -52,6 +67,7 @@ func _input(event: InputEvent) -> void:
 		return
 	if key_event.ctrl_pressed and (key_event.keycode == KEY_D or key_event.physical_keycode == KEY_D) \
 	and not is_instance_valid(active_modal):
+		_set_splash_visible(false)
 		_show_debug_password_modal()
 		get_viewport().set_input_as_handled()
 
@@ -134,6 +150,7 @@ func _submit_debug_password(password_input: LineEdit, error_label: Label) -> voi
 
 func _close_debug_password_modal() -> void:
 	if is_instance_valid(active_modal):
+		_set_splash_visible(true)
 		active_modal.queue_free()
 		active_modal = null
 
@@ -206,7 +223,7 @@ func build_ui() -> void:
 	center.add_child(card)
 	
 	var footer = Label.new()
-	footer.text = "v0.1.3 • Apex F1 SimEngine"
+	footer.text = "v0.1.4 • Apex F1 SimEngine"
 	footer.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	footer.position = Vector2(-160, -35)
 	footer.add_theme_font_size_override("font_size", 12)
@@ -487,6 +504,7 @@ func _show_mode_selection_modal() -> void:
 		if is_instance_valid(active_modal):
 			active_modal.queue_free()
 			active_modal = null
+		_set_splash_visible(true)
 	)
 	vbox.add_child(btn_cancel)
 	
@@ -664,14 +682,19 @@ func _on_load_game() -> void:
 func _on_options() -> void:
 	var options_script = preload("res://views/options_view.gd")
 	var options_node = options_script.new()
-	
-	# o menu principal atualiza imediatamente todos os textos para o idioma salvo!
-	options_node.tree_exited.connect(_update_texts)
-	
+	_set_splash_visible(false)
+
+	# Quando fechar as opções: atualiza textos E reexibe o splash
+	options_node.tree_exited.connect(func():
+		_update_texts()
+		_set_splash_visible(true)
+	)
+
 	add_child(options_node)
 
 func _on_exit() -> void:
 	_show_exit_confirmation_modal()
+	_set_splash_visible(false)
 
 func _show_exit_confirmation_modal() -> void:
 	if is_instance_valid(active_modal):
@@ -744,6 +767,7 @@ func _show_exit_confirmation_modal() -> void:
 	btn_cancel.add_theme_stylebox_override("normal", style_cancel)
 	btn_cancel.pressed.connect(func():
 		if is_instance_valid(active_modal):
+			_set_splash_visible(true)
 			active_modal.queue_free()
 			active_modal = null
 	)
@@ -870,3 +894,149 @@ func _add_champion_bottom_left_image() -> void:
 	# - move_child(..., 0) deixa ATRÁS do card central e dos botões (recomendado para fundo)
 	# - Se quiser que fique NA FRENTE do fundo quadriculado mas ATRÁS do card central, use move_child(..., 1)
 	move_child(img_rect, 0)
+
+const SPLASH_PHRASES: Array[String] = [
+	"Just leave me alone, I know what to do",
+	"GP2 engine! GP2!",
+	"I am stupid",
+	"Yabba dabba doo!",
+	"Ring ding ding ding",
+	"James, it's Valtteri",
+	"Simply lovely!",
+	"The engine feels good. Much slower than before",
+	"Karma!",
+	"Bwoah",
+	"Where is the drink?",
+	"Radio Check",
+	"Hammer time",
+	"Ki Ki Ki Ra, Sweat Sweat",
+	"I think we should go to the garage",
+	"If you will talk to me every lap, i will disconnect the radio",
+	"All the time you have to leave space!",
+	"Mark! Gloves and steering wheel, yeah!",
+	"He is on his boat!",
+	"Yep! Loosey goosey",
+	"Siiiii, Ragazzi!"
+]
+
+var splash_label: Label = null
+var splash_rng := RandomNumberGenerator.new()
+var splash_pulse_tween: Tween = null
+
+# --- Escolha da fonte por código ---
+# Coloque o caminho da sua fonte (.ttf, .otf, .woff2) ou deixe "" para usar a padrão
+var splash_font_path: String = "res://assets/fonts/PressStart2P.ttf"
+var splash_font_size: int = 20
+
+# --- Posição, inclinação e pulso ---
+var splash_offset_from_center := Vector2(180.0, 195.0)
+var splash_size := Vector2(460.0, 110.0)
+var splash_tilt_degrees := -18.0
+var splash_pulse_min_scale: float = 0.98
+var splash_pulse_max_scale: float = 1.03
+var splash_pulse_duration: float = 0.65 # Tempo de cada ida/volta do pulso
+
+func _add_splash_text_to_menu(parent_control: Control = self) -> Label:
+	# Limpa Tween e Label anteriores se o menu for recriado
+	if is_instance_valid(splash_pulse_tween):
+		splash_pulse_tween.kill()
+		splash_pulse_tween = null
+
+	if is_instance_valid(splash_label):
+		splash_label.queue_free()
+		splash_label = null
+
+	splash_rng.randomize()
+
+	var lbl := Label.new()
+	lbl.name = "SplashPhraseLabel"
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lbl.z_index = 1
+	lbl.clip_contents = false
+
+	# Sorteia uma frase da lista e adiciona aspas ao redor
+	var chosen_phrase: String = SPLASH_PHRASES[splash_rng.randi_range(0, SPLASH_PHRASES.size() - 1)]
+	lbl.text = "\"%s\"" % chosen_phrase
+
+	# Tamanho e quebra de linha para frases longas
+	lbl.custom_minimum_size = splash_size
+	lbl.size = splash_size
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+
+	# Aplica a fonte escolhida (se existir)
+	_apply_splash_font(lbl)
+
+	# Estilo amarelo com contorno preto
+	lbl.add_theme_font_size_override("font_size", splash_font_size)
+	lbl.add_theme_color_override("font_color", Color("#facc15"))
+	lbl.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.3))
+	lbl.add_theme_constant_override("outline_size", 6)
+
+	# Inclinação diagonal
+	lbl.rotation_degrees = splash_tilt_degrees
+	parent_control.add_child(lbl)
+	splash_label = lbl
+
+	_position_splash_text()
+	call_deferred("_position_splash_text")
+	_start_splash_pulse_tween()
+
+	if not get_tree().root.size_changed.is_connected(_on_splash_viewport_size_changed):
+		get_tree().root.size_changed.connect(_on_splash_viewport_size_changed)
+
+	return lbl
+
+func _apply_splash_font(lbl: Label) -> void:
+	if splash_font_path.strip_edges() == "":
+		return
+
+	if not ResourceLoader.exists(splash_font_path):
+		push_warning("Fonte do splash não encontrada em: " + splash_font_path)
+		return
+
+	var loaded_font := load(splash_font_path) as Font
+	if loaded_font == null:
+		push_warning("Arquivo não é uma fonte válida: " + splash_font_path)
+		return
+
+	lbl.add_theme_font_override("font", loaded_font)
+
+func _on_splash_viewport_size_changed() -> void:
+	_position_splash_text()
+
+func _position_splash_text() -> void:
+	if not is_instance_valid(splash_label):
+		return
+
+	var viewport_size := get_viewport_rect().size
+	var center := viewport_size * 0.5
+	splash_label.size = splash_size
+	splash_label.pivot_offset = splash_label.size * 0.5
+	splash_label.position = center + splash_offset_from_center - splash_label.pivot_offset
+
+func _start_splash_pulse_tween() -> void:
+	if not is_instance_valid(splash_label):
+		return
+
+	splash_label.scale = Vector2(splash_pulse_min_scale, splash_pulse_min_scale)
+
+	splash_pulse_tween = create_tween()
+	splash_pulse_tween.set_loops() # Repete para sempre
+	splash_pulse_tween.set_trans(Tween.TRANS_SINE)
+	splash_pulse_tween.set_ease(Tween.EASE_IN_OUT)
+
+	# Cresce até o máximo e depois volta ao mínimo
+	splash_pulse_tween.tween_property(
+		splash_label,
+		"scale",
+		Vector2(splash_pulse_max_scale, splash_pulse_max_scale),
+		splash_pulse_duration
+	)
+	splash_pulse_tween.tween_property(
+		splash_label,
+		"scale",
+		Vector2(splash_pulse_min_scale, splash_pulse_min_scale),
+		splash_pulse_duration
+	)

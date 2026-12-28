@@ -853,7 +853,8 @@ static var dict: Dictionary = {
 		"NEGOTIATION_FAIL_LOW_SALARY": "❌ Proposta Recusada! O salário oferecido está abaixo da expectativa.",
 		"NEGOTIATION_FAIL_ROLE": "❌ Proposta Recusada! O piloto não aceita essa função na equipe.",
 		"REFUSAL_MODAL_TITLE": "🚫 NEGOCIAÇÃO RECUSADA",
-		"REFUSAL_MODAL_MSG": "O piloto %s não tem interesse em negociar com uma nova escuderia sem prestígio no momento."
+		"REFUSAL_MODAL_MSG": "O piloto %s não tem interesse em negociar com uma nova escuderia sem prestígio no momento.",
+		"WISHLIST_CTA": "Adicione o APEX na sua\nlista de desejos"
 	},
 	"en": {
 		# MAIN MENU
@@ -1706,7 +1707,8 @@ static var dict: Dictionary = {
 		"NEGOTIATION_FAIL_LOW_SALARY": "❌ Proposal Rejected! Salary offer is below expectations.",
 		"NEGOTIATION_FAIL_ROLE": "❌ Proposal Rejected! Driver refuses this team role.",
 		"REFUSAL_MODAL_TITLE": "🚫 NEGOTIATION REFUSED",
-		"REFUSAL_MODAL_MSG": "Driver %s is not interested in negotiating with a new team without prestige at the moment."
+		"REFUSAL_MODAL_MSG": "Driver %s is not interested in negotiating with a new team without prestige at the moment.",
+		"WISHLIST_CTA": "Add APEX to your\nwishlist"
 	},
 	"es": {
 		# MENÚ PRINCIPAL
@@ -2559,6 +2561,7 @@ static var dict: Dictionary = {
 		"NEGOTIATION_FAIL_LOW_SALARY": "❌ ¡Propuesta Rechazada! El salario ofrecido está por debajo de sus expectativas.",
 		"NEGOTIATION_FAIL_ROLE": "❌ ¡Propuesta Rechazada! El piloto no acepta esa función.",
 		"REFUSAL_MODAL_TITLE": "🚫 NEGOCIACIÓN RECHAZADA",
-		"REFUSAL_MODAL_MSG": "El piloto %s no tiene interés en negociar con una nueva escudería sin prestigio en este momento."
+		"REFUSAL_MODAL_MSG": "El piloto %s no tiene interés en negociar con una nueva escudería sin prestigio en este momento.",
+		"WISHLIST_CTA": "Añade APEX a tu\nlista de deseados"
 	}
 }

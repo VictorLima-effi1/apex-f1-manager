@@ -13,6 +13,7 @@ var credits_modal: Control = null
 var lbl_save_playtime: Label
 var lbl_total_playtime: Label
 var playtime_refresh_elapsed: float = 0.0
+var wishlist_card: TextureRect = null
 
 # Variáveis locais temporárias (salvam a alteração apenas se clicar em Salvar)
 var temp_ui_scale: float
@@ -57,6 +58,7 @@ func _process(delta: float) -> void:
 func build_ui() -> void:
 	for child in get_children():
 		child.queue_free()
+	wishlist_card = null
 
 	# Fundo do painel
 	var bg_panel = PanelContainer.new()
@@ -65,6 +67,9 @@ func build_ui() -> void:
 	bg_style.bg_color = Color("#0c0d0e", 0.82)
 	bg_panel.add_theme_stylebox_override("panel", bg_style)
 	add_child(bg_panel)
+
+	# Banner Wishlist no canto inferior direito (acima do bg_panel, sem bloquear cliques)
+	wishlist_card = _add_wishlist_card_bottom_right(self)
 
 	var margin = MarginContainer.new()
 	margin.add_theme_constant_override("margin_left", 40)
@@ -228,6 +233,7 @@ func build_ui() -> void:
 			0: temp_language = "pt"
 			1: temp_language = "en"
 			2: temp_language = "es"
+		_update_wishlist_label_language(temp_language)
 	)
 	grid.add_child(opt_language)
 
@@ -270,6 +276,7 @@ func build_ui() -> void:
 	hbox_bottom.add_child(btn_back)
 
 	main_vbox.add_child(hbox_bottom)
+
 #Box de keybinds
 func _add_keybind_map(parent: Control) -> void:
 	parent.add_child(HSeparator.new())
@@ -572,3 +579,79 @@ func _close_options() -> void:
 		get_tree().change_scene_to_file("res://views/dashboard_view.tscn")
 	else:
 		get_tree().change_scene_to_file("res://views/main_menu_view.tscn")
+
+const WISHLIST_CARD_PATH := "res://assets/icons/Wishlist_card.png"
+const WISHLIST_TEXT_KEY := "WISHLIST_CTA"
+
+var wishlist_label: Label = null
+
+func _update_wishlist_label_language(_lang_code: String = "") -> void:
+	if is_instance_valid(wishlist_label):
+		wishlist_label.text = Database.tr_text(WISHLIST_TEXT_KEY)
+
+func _add_wishlist_card_bottom_right(parent_control: Control = self) -> TextureRect:
+	var tex := load(WISHLIST_CARD_PATH) as Texture2D
+	if tex == null:
+		push_warning("Wishlist_card não encontrado em: " + WISHLIST_CARD_PATH)
+		return null
+
+	var card := TextureRect.new()
+	card.name = "WishlistCardBottomRight"
+	card.texture = tex
+
+	# Mantém a proporção da arte sem distorcer dentro da caixa definida
+	card.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	card.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+
+	# Ancora todos os lados no canto inferior direito (x = 1.0, y = 1.0)
+	card.anchor_left = 1.0
+	card.anchor_right = 1.0
+	card.anchor_top = 1.0
+	card.anchor_bottom = 1.0
+
+	# Dimensões visíveis dentro da tela (ajuste conforme sua resolução)
+	var card_size := Vector2(2100.0, 750.0)
+
+	# Margens positivas mantêm o card DENTRO do canto inferior direito
+	var margin_right := -700.0
+	var margin_bottom := -480.0
+
+	card.offset_left = -margin_right - card_size.x
+	card.offset_right = -margin_right
+	card.offset_top = -margin_bottom - card_size.y
+	card.offset_bottom = -margin_bottom
+
+	# Evita bloquear cliques nos controles do menu
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	parent_control.add_child(card)
+
+	var lbl := Label.new()
+	lbl.name = "WishlistLabel"
+	lbl.text = Database.tr_text(WISHLIST_TEXT_KEY)
+	lbl.set_anchors_preset(Control.PRESET_FULL_RECT)
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lbl.z_index = 100
+
+	# Posição do texto a partir do centro da tela (0, 0 = meio exato)
+	# Aumente X para ir para a direita / diminua para ir para a esquerda
+	# Aumente Y para ir para baixo / diminua para ir para cima
+	var text_offset := Vector2(560.0, 420.0)
+	lbl.offset_left = text_offset.x
+	lbl.offset_right = text_offset.x
+	lbl.offset_top = text_offset.y
+	lbl.offset_bottom = text_offset.y
+
+	# Estilo para garantir leitura sobre a arte do banner
+	lbl.add_theme_font_size_override("font_size", 40)
+	lbl.add_theme_color_override("font_color", Color("#ffffff"))
+	lbl.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 1.0))
+	lbl.add_theme_constant_override("outline_size", 4)
+
+	parent_control.add_child(lbl)
+	wishlist_label = lbl
+
+	return card
