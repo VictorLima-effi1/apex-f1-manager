@@ -970,7 +970,7 @@ func _add_splash_text_to_menu(parent_control: Control = self) -> Label:
 
 	# Estilo amarelo com contorno preto
 	lbl.add_theme_font_size_override("font_size", splash_font_size)
-	lbl.add_theme_color_override("font_color", Color("#facc15"))
+	lbl.add_theme_color_override("font_color", Color("b5940eff"))
 	lbl.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.3))
 	lbl.add_theme_constant_override("outline_size", 6)
 
